@@ -5,16 +5,52 @@ A terminal user interface (TUI) for downloading YouTube videos and playlists, bu
 ## Features
 
 - Interactive TUI built with Ratatui and Crossterm
-- Batch select individual videos or download entire playlists
-- Customizable folder structures (by playlist, uploader, upload year, or custom name)
-- Filename prefix options (track numbers, upload dates)
+- Paste a **single video URL**, a **playlist URL**, several URLs at once (comma separated), or a plain search term
+- Batch select individual videos or download entire playlists (`Space` toggle, `A` all, `N` none)
+- Customizable folder structures (by playlist/channel, uploader, upload year, or a custom name)
+- Filename prefix options (batch track numbers, upload dates)
 - Subtitle and chapter embedding options
-- Video (MP4) and Audio-only (MP3 with configurable bitrate) downloads
-- Real-time download progress bar and live console log stream
+- Video (MP4) and audio-only (MP3 with configurable bitrate) downloads
+- Themed, keyboard-first interface: a step bar, scrollable lists with item counters, option screens that explain each choice, and both a per-file and a batch progress bar with a live session log
+- **Locates `yt-dlp` automatically** — next to the app, in the working folder, or on `PATH` — and downloads it on first run when it is missing
+- Clear error messages when a link cannot be read or a download fails, instead of an empty screen
 
-## Documentation
+## Requirements
 
-- **[How to Use & Prerequisites](USAGE.md)**: Detailed installation guide, system requirements, and step-by-step instructions.
+- **FFmpeg** on your `PATH` (required for merging video/audio, thumbnail embedding, MP3 conversion, subtitles and chapters)
+- **yt-dlp** — handled for you: the app looks for it and downloads it if needed. You can also install it yourself.
+- Python 3 is only needed if you use the script build of `yt-dlp` that the app downloads on Linux/macOS.
+
+Detailed setup, step-by-step usage and troubleshooting: **[How to Use & Prerequisites](USAGE.md)**.
+
+## Build and run
+
+```bash
+cargo build --release
+./target/release/YTDL-TUI
+```
+
+## Automated releases
+
+Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+
+1. takes the version from `Cargo.toml` (bumping the patch number when that version is already tagged),
+2. builds the Linux and Windows binaries and their SHA-256 checksums,
+3. publishes a GitHub release `vX.Y.Z` with those assets and generated release notes,
+4. writes the new version into `index.html` and deploys the page.
+
+Commits made by the workflow carry `[skip ci]`, so they never trigger another release.
+
+One-time setup: enable **Settings → Pages → Source: GitHub Actions** in the repository so the page deployment can run. Until it is enabled the workflow still publishes the release and commits the updated page, and skips the deployment with a notice.
+
+## Quick troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Videos never appear after Enter | Read the red status line on the input screen; it shows the exact `yt-dlp` error. Usually a wrong/private link, an outdated `yt-dlp`, or a missing network connection. |
+| "Could not start yt-dlp" | The binary is missing or not executable. Place `yt-dlp` next to the app, install it on your `PATH`, or delete the bundled copy so the app downloads a fresh one. |
+| Downloads fail at merging / MP3 conversion | Install FFmpeg and make sure `ffmpeg -version` works. |
+| 403 / "Sign in to confirm you're not a bot" | Update `yt-dlp` (`yt-dlp -U`) — YouTube changes often. |
 
 ## Releases
 
