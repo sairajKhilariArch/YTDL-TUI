@@ -3,6 +3,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod queue;
+
 /// Resolved location of the yt-dlp executable (local file, next to the app, or
 /// on PATH). Every call goes through this so downloads work no matter which
 /// folder the TUI was started from.
@@ -286,9 +288,8 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
 };
-use regex::Regex;
 use serde::Deserialize;
 use std::{
     fs,
@@ -314,8 +315,8 @@ enum AppState {
     SelectExtrasOption,
     SelectFormat,
     SelectQuality,
-    Downloading,
-    Finished,
+    /// The download queue: queued, running and finished jobs.
+    Queue,
     /// Cookies picker, reachable from any screen with `c`.
     SelectCookies,
 }
@@ -332,6 +333,12 @@ enum Action {
     SelectNone,
     /// The `cookies: …` chip in the footer.
     Cookies,
+    Cancel,
+    Retry,
+    MoveUp,
+    MoveDown,
+    MoreWorkers,
+    FewerWorkers,
 }
 
 #[derive(Clone, Debug)]
@@ -342,13 +349,6 @@ struct VideoItem {
     duration: String,
     url: String,
     selected: bool,
-}
-
-#[derive(Default)]
-struct DownloadStats {
-    total: usize,
-    done: usize,
-    failed: usize,
 }
 
 #[derive(Deserialize, Debug)]
@@ -397,10 +397,11 @@ struct App {
 
     // Progress & Logs
     logs: Arc<Mutex<Vec<String>>>,
-    log_scroll: usize,
-    download_active: Arc<AtomicBool>,
     fetch_done: Arc<AtomicBool>,
-    stats: Arc<Mutex<DownloadStats>>,
+
+    // The download queue, and which job is highlighted
+    queue: queue::Queue,
+    queue_selected: usize,
 
     // Message shown on the input screen (errors, hints)
     status_message: String,
@@ -422,6 +423,14 @@ struct App {
 impl App {
     fn new() -> Self {
         let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let queue = queue::new_queue(2);
+        queue::start_supervisor(
+            Arc::clone(&queue),
+            YTDLP_PATH
+                .get()
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from("yt-dlp")),
+        );
         let mut app = Self {
             state: AppState::SelectDirectory,
             current_dir,
@@ -468,10 +477,9 @@ impl App {
             ],
 
             logs: Arc::new(Mutex::new(Vec::new())),
-            log_scroll: 0,
-            download_active: Arc::new(AtomicBool::new(false)),
             fetch_done: Arc::new(AtomicBool::new(false)),
-            stats: Arc::new(Mutex::new(DownloadStats::default())),
+            queue,
+            queue_selected: 0,
             status_message: String::new(),
             tick: 0,
             hit_areas: Vec::new(),
@@ -511,8 +519,7 @@ impl App {
             AppState::SelectExtrasOption => AppState::SelectPrefixOption,
             AppState::SelectFormat => AppState::SelectExtrasOption,
             AppState::SelectQuality => AppState::SelectFormat,
-            AppState::Downloading => AppState::SelectQuality,
-            AppState::Finished => AppState::Finished,
+            AppState::Queue => AppState::SelectQuality,
             AppState::SelectCookies => self.cookies_return,
         };
     }
@@ -570,10 +577,6 @@ fn run_app<B: ratatui::backend::Backend>(
     loop {
         terminal.draw(|f| ui(f, app))?;
 
-        if app.state == AppState::Downloading && !app.download_active.load(Ordering::Relaxed) {
-            app.state = AppState::Finished;
-        }
-
         if event::poll(Duration::from_millis(100))? {
             let event = event::read()?;
             if let Event::Mouse(mouse) = &event {
@@ -603,7 +606,7 @@ fn run_app<B: ratatui::backend::Backend>(
                         AppState::InputQuery
                             | AppState::InputCustomFolder
                             | AppState::FetchingMetadata
-                            | AppState::Downloading
+                            | AppState::Queue
                     )
                 {
                     if app.state == AppState::SelectCookies {
@@ -616,12 +619,10 @@ fn run_app<B: ratatui::backend::Backend>(
 
                 match key.code {
                     KeyCode::Esc => {
-                        if app.state == AppState::SelectDirectory || app.state == AppState::Finished
-                        {
+                        if app.state == AppState::SelectDirectory {
                             return Ok(());
-                        } else if app.state != AppState::Downloading {
-                            app.go_back();
                         }
+                        app.go_back();
                     }
                     KeyCode::Backspace => match app.state {
                         AppState::InputQuery => {
@@ -666,6 +667,26 @@ fn run_app<B: ratatui::backend::Backend>(
                             }
                             _ => {}
                         },
+                        AppState::Queue => match c {
+                            'x' | 'X' => queue::cancel(&app.queue, app.queue_selected),
+                            'r' | 'R' => queue::retry(&app.queue, app.queue_selected),
+                            'k' => {
+                                queue::move_job(&app.queue, app.queue_selected, true);
+                                app.queue_selected = app.queue_selected.saturating_sub(1);
+                            }
+                            'j' => {
+                                let last = app
+                                    .queue
+                                    .lock()
+                                    .map(|state| state.jobs.len().saturating_sub(1))
+                                    .unwrap_or(0);
+                                queue::move_job(&app.queue, app.queue_selected, false);
+                                app.queue_selected = (app.queue_selected + 1).min(last);
+                            }
+                            '+' | '=' => adjust_max(app, true),
+                            '-' | '_' => adjust_max(app, false),
+                            _ => {}
+                        },
                         _ => {}
                     },
                     KeyCode::Left => {
@@ -686,7 +707,9 @@ fn run_app<B: ratatui::backend::Backend>(
                     KeyCode::Down => move_selection(app, true),
                     KeyCode::Up => move_selection(app, false),
                     KeyCode::Enter => {
-                        if confirm_state(app) {
+                        if app.state == AppState::Queue {
+                            toggle_pause(app);
+                        } else if confirm_state(app) {
                             return Ok(());
                         }
                     }
@@ -738,16 +761,126 @@ fn confirm_state(app: &mut App) -> bool {
         AppState::SelectPrefixOption => app.state = AppState::SelectExtrasOption,
         AppState::SelectExtrasOption => app.state = AppState::SelectFormat,
         AppState::SelectFormat => app.state = AppState::SelectQuality,
-        AppState::SelectQuality => {
-            app.state = AppState::Downloading;
-            start_batch_download_thread(app);
-        }
+        AppState::SelectQuality => enqueue_selected(app),
         AppState::SelectCookies => app.state = app.cookies_return,
-        AppState::Finished => return true,
-        AppState::FetchingMetadata | AppState::Downloading => {}
+        AppState::FetchingMetadata | AppState::Queue => {}
     }
 
     false
+}
+
+/// Queues every selected video with the settings chosen in the wizard.
+fn enqueue_selected(app: &mut App) {
+    let videos: Vec<VideoItem> = app
+        .fetched_videos
+        .lock()
+        .map(|all| all.iter().filter(|video| video.selected).cloned().collect())
+        .unwrap_or_default();
+
+    if videos.is_empty() {
+        return;
+    }
+
+    let is_mp3 = app.format_index == 1;
+    let quality_choice = app.quality_index;
+    let folder_struct_choice = app.folder_structure_index;
+    let custom_folder_name = app.custom_folder_input.trim().to_string();
+    let prefix_choice = app.prefix_option_index;
+
+    let specs: Vec<queue::JobSpec> = videos
+        .iter()
+        .enumerate()
+        .map(|(index, video)| {
+            let format = if is_mp3 {
+                "bestaudio/best".to_string()
+            } else {
+                match quality_choice {
+                    1 => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+                    2 => "bestvideo[height<=720]+bestaudio/best[height<=720]",
+                    3 => "bestvideo[height<=480]+bestaudio/best[height<=480]",
+                    4 => "bestvideo[height<=360]+bestaudio/best[height<=360]",
+                    _ => "bestvideo+bestaudio/best",
+                }
+                .to_string()
+            };
+            let bitrate = match quality_choice {
+                1 => "320K",
+                2 => "256K",
+                3 => "192K",
+                4 => "128K",
+                _ => "0",
+            }
+            .to_string();
+
+            let file_prefix = match prefix_choice {
+                1 => format!("{:02} - ", index + 1),
+                2 => "%(upload_date)s_".to_string(),
+                _ => String::new(),
+            };
+            let folder_prefix = match folder_struct_choice {
+                1 => "%(playlist_title,uploader)s/".to_string(),
+                2 => "%(uploader)s/".to_string(),
+                3 => "%(upload_date>%Y)s/".to_string(),
+                4 if !custom_folder_name.is_empty() => format!("{}/", custom_folder_name),
+                _ => String::new(),
+            };
+
+            queue::JobSpec {
+                title: video.title.clone(),
+                url: video.url.clone(),
+                dir: app.current_dir.clone(),
+                template: format!(
+                    "{}{}%(title)s.{}",
+                    folder_prefix,
+                    file_prefix,
+                    if is_mp3 { "mp3" } else { "mp4" }
+                ),
+                format,
+                bitrate,
+                is_mp3,
+                extras: app.extras_option_index,
+                cookies: app.cookie_choice,
+            }
+        })
+        .collect();
+
+    app.queue_selected = queue::enqueue(&app.queue, specs);
+    app.state = AppState::Queue;
+}
+
+/// Enter on the queue: pause a running job, resume a paused one, retry a
+/// finished one.
+fn toggle_pause(app: &mut App) {
+    let state = app
+        .queue
+        .lock()
+        .ok()
+        .and_then(|queue| queue.jobs.get(app.queue_selected).map(|job| job.state));
+
+    match state {
+        Some(queue::JobState::Queued) | Some(queue::JobState::Running) => {
+            queue::pause(&app.queue, app.queue_selected)
+        }
+        Some(queue::JobState::Paused) => queue::resume(&app.queue, app.queue_selected),
+        Some(queue::JobState::Failed) | Some(queue::JobState::Canceled) => {
+            queue::retry(&app.queue, app.queue_selected)
+        }
+        _ => {}
+    }
+}
+
+fn adjust_max(app: &mut App, more: bool) {
+    let current = app
+        .queue
+        .lock()
+        .map(|queue| queue.max_concurrent)
+        .unwrap_or(2);
+    let next = if more {
+        current + 1
+    } else {
+        current.saturating_sub(1)
+    };
+    queue::set_max_concurrent(&app.queue, next);
 }
 
 fn next_index(current: usize, total: usize, forward: bool) -> usize {
@@ -802,12 +935,9 @@ fn move_selection(app: &mut App, forward: bool) {
         AppState::SelectCookies => {
             app.cookie_choice = next_index(app.cookie_choice, COOKIE_OPTIONS.len(), forward);
         }
-        AppState::Downloading | AppState::Finished => {
-            app.log_scroll = if forward {
-                app.log_scroll.saturating_add(1)
-            } else {
-                app.log_scroll.saturating_sub(1)
-            };
+        AppState::Queue => {
+            let total = app.queue.lock().map(|state| state.jobs.len()).unwrap_or(0);
+            app.queue_selected = next_index(app.queue_selected, total, forward);
         }
         AppState::InputQuery | AppState::FetchingMetadata | AppState::InputCustomFolder => {}
     }
@@ -876,13 +1006,26 @@ fn run_action(app: &mut App, action: Action) {
                 app.should_quit = true;
             }
         }
-        Action::Back => {
-            if app.state != AppState::Downloading && app.state != AppState::Finished {
-                app.go_back();
-            }
-        }
+        Action::Back => app.go_back(),
         Action::Quit => app.should_quit = true,
         Action::Cookies => open_cookies(app),
+        Action::Cancel => queue::cancel(&app.queue, app.queue_selected),
+        Action::Retry => queue::retry(&app.queue, app.queue_selected),
+        Action::MoveUp => {
+            queue::move_job(&app.queue, app.queue_selected, true);
+            app.queue_selected = app.queue_selected.saturating_sub(1);
+        }
+        Action::MoveDown => {
+            let last = app
+                .queue
+                .lock()
+                .map(|state| state.jobs.len().saturating_sub(1))
+                .unwrap_or(0);
+            queue::move_job(&app.queue, app.queue_selected, false);
+            app.queue_selected = (app.queue_selected + 1).min(last);
+        }
+        Action::MoreWorkers => adjust_max(app, true),
+        Action::FewerWorkers => adjust_max(app, false),
         Action::SelectAll => set_all_selected(app, true),
         Action::SelectNone => set_all_selected(app, false),
         Action::Row(index) => match app.state {
@@ -1086,27 +1229,6 @@ fn log_line(logs: &Arc<Mutex<Vec<String>>>, line: impl Into<String>) {
     }
 }
 
-fn bump_stat(stats: &Arc<Mutex<DownloadStats>>, succeeded: bool) {
-    if let Ok(mut stats) = stats.lock() {
-        if succeeded {
-            stats.done += 1;
-        } else {
-            stats.failed += 1;
-        }
-    }
-}
-
-/// Settings shared by every item in one batch.
-struct DownloadSettings<'a> {
-    ytdlp: &'a Path,
-    target_dir: &'a Path,
-    format: &'a str,
-    bitrate: &'a str,
-    is_mp3: bool,
-    extras: usize,
-    cookies: usize,
-}
-
 /// Progress arrives many times a second and from both streams. Each update
 /// replaces the previous one, so the session log keeps a single live line
 /// instead of hundreds of copies of the same percentage.
@@ -1173,322 +1295,6 @@ fn read_stderr(stream: ChildStderr, logs: &Arc<Mutex<Vec<String>>>) -> Option<St
         }
     }
     last_error
-}
-
-/// Downloads one item, escalating when YouTube rejects a request: the chosen
-/// settings, then other YouTube clients, then a bare download without
-/// post-processing. Returns the written file (or `None` when nothing needed to
-/// be written) and the error of the final attempt on failure.
-fn download_item(
-    settings: &DownloadSettings,
-    template: &str,
-    url: &str,
-    logs: &Arc<Mutex<Vec<String>>>,
-) -> Result<Option<PathBuf>, String> {
-    let mut last_error = String::new();
-
-    for attempt in 0..4u8 {
-        if attempt > 0 {
-            log_line(
-                logs,
-                format!("  retry {}/3 - previous attempt: {}", attempt, last_error),
-            );
-            // A 429 or the bot check is YouTube throttling this address, which
-            // clears within seconds; waiting instead of hammering is what makes
-            // the next attempt work.
-            let throttle = last_error.contains("429")
-                || last_error.contains("Sign in to confirm")
-                || last_error.contains("not a bot");
-            thread::sleep(Duration::from_secs(if throttle {
-                4 * u64::from(attempt)
-            } else {
-                1
-            }));
-        }
-
-        let format = if attempt >= 2 {
-            if settings.is_mp3 { "ba/b" } else { "bv*+ba/b" }
-        } else {
-            settings.format
-        };
-
-        let mut cmd = Command::new(settings.ytdlp);
-        cmd.arg("-P").arg(settings.target_dir);
-        cmd.args(["-f", format]);
-        // Each item is downloaded individually, so a video that also belongs to
-        // a playlist must not drag the whole playlist in.
-        cmd.args(["--no-playlist", "--ignore-errors", "--no-overwrites"]);
-        cmd.args(yt_dlp_extras(settings.cookies));
-        cmd.args([
-            "--retries",
-            "10",
-            "--fragment-retries",
-            "10",
-            "--retry-sleep",
-            "1",
-        ]);
-
-        if attempt > 0 {
-            // The default client answers 403 for many videos; these keep serving
-            // the same media.
-            cmd.args([
-                "--extractor-args",
-                "youtube:player_client=android_vr,tv,web_safari",
-            ]);
-        }
-
-        if attempt < 2 {
-            cmd.args([
-                "--embed-thumbnail",
-                "--add-metadata",
-                "--convert-thumbnails",
-                "jpg",
-            ]);
-            if settings.extras == 1 || settings.extras == 3 {
-                cmd.args(["--write-auto-subs", "--embed-subs", "--sub-langs", "en.*"]);
-            }
-            if settings.extras == 2 || settings.extras == 3 {
-                cmd.arg("--embed-chapters");
-            }
-        }
-
-        if settings.is_mp3 {
-            cmd.args([
-                "-x",
-                "--audio-format",
-                "mp3",
-                "--audio-quality",
-                settings.bitrate,
-            ]);
-        } else {
-            cmd.args(["--merge-output-format", "mp4"]);
-        }
-
-        cmd.arg("-o")
-            .arg(template)
-            .args(["--print", "after_move:FILE::%(filepath)s"])
-            .args(["--newline", "--progress"])
-            .arg(url)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => return Err(format!("could not start yt-dlp: {}", e)),
-        };
-
-        let stdout_logs = Arc::clone(logs);
-        let stderr_logs = Arc::clone(logs);
-        let stdout_thread = child
-            .stdout
-            .take()
-            .map(|out| thread::spawn(move || read_stdout(out, &stdout_logs)));
-        let stderr_thread = child
-            .stderr
-            .take()
-            .map(|err| thread::spawn(move || read_stderr(err, &stderr_logs)));
-
-        let finished_cleanly = child.wait().map(|status| status.success()).unwrap_or(false);
-
-        let written = stdout_thread
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
-        let error = stderr_thread
-            .and_then(|handle| handle.join().ok())
-            .flatten();
-
-        if let Some(path) = written.into_iter().find(|path| path.is_file()) {
-            return Ok(Some(path));
-        }
-        if finished_cleanly {
-            return Ok(None);
-        }
-
-        last_error = error.unwrap_or_else(|| "no file was produced".to_string());
-    }
-
-    Err(last_error)
-}
-
-fn start_batch_download_thread(app: &mut App) {
-    app.download_active.store(true, Ordering::Relaxed);
-    app.log_scroll = 0;
-
-    let target_dir = app.current_dir.clone();
-
-    let selected_videos: Vec<VideoItem> = if let Ok(videos) = app.fetched_videos.lock() {
-        videos.iter().filter(|v| v.selected).cloned().collect()
-    } else {
-        Vec::new()
-    };
-
-    let is_mp3 = app.format_index == 1;
-    let quality_choice = app.quality_index;
-    let folder_struct_choice = app.folder_structure_index;
-    let custom_folder_name = app.custom_folder_input.trim().to_string();
-    let prefix_choice = app.prefix_option_index;
-    let extras_choice = app.extras_option_index;
-
-    let logs = Arc::clone(&app.logs);
-    let download_active = Arc::clone(&app.download_active);
-    let stats = Arc::clone(&app.stats);
-    let cookie_choice = app.cookie_choice;
-    let ytdlp_bin = YTDLP_PATH
-        .get()
-        .cloned()
-        .unwrap_or_else(|| PathBuf::from("yt-dlp"));
-
-    if let Ok(mut guard) = app.logs.lock() {
-        guard.clear();
-    }
-    if let Ok(mut guard) = app.stats.lock() {
-        *guard = DownloadStats {
-            total: selected_videos.len(),
-            done: 0,
-            failed: 0,
-        };
-    }
-
-    thread::spawn(move || {
-        if selected_videos.is_empty() {
-            if let Ok(mut guard) = logs.lock() {
-                guard.push("ERR: Nothing selected to download.".to_string());
-            }
-            download_active.store(false, Ordering::Relaxed);
-            return;
-        }
-
-        if let Err(e) = fs::create_dir_all(&target_dir) {
-            if let Ok(mut guard) = logs.lock() {
-                guard.push(format!(
-                    "ERR: Could not create {}: {}",
-                    target_dir.display(),
-                    e
-                ));
-            }
-            download_active.store(false, Ordering::Relaxed);
-            return;
-        }
-
-        let total = selected_videos.len();
-
-        if let Ok(mut guard) = logs.lock() {
-            guard.push(format!("Saving to: {}", target_dir.display()));
-            guard.push(format!("Using yt-dlp: {}", ytdlp_bin.display()));
-            guard.extend(yt_dlp_notes(cookie_choice));
-        }
-
-        for (index, video) in selected_videos.into_iter().enumerate() {
-            let format_flag = if is_mp3 {
-                "bestaudio/best".to_string()
-            } else {
-                match quality_choice {
-                    1 => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
-                    2 => "bestvideo[height<=720]+bestaudio/best[height<=720]",
-                    3 => "bestvideo[height<=480]+bestaudio/best[height<=480]",
-                    4 => "bestvideo[height<=360]+bestaudio/best[height<=360]",
-                    _ => "bestvideo+bestaudio/best",
-                }
-                .to_string()
-            };
-            let bitrate = match quality_choice {
-                1 => "320K",
-                2 => "256K",
-                3 => "192K",
-                4 => "128K",
-                _ => "0",
-            };
-
-            // Flat playlist entries carry no usable index, so the batch order is
-            // used for numbering instead of %(playlist_index)s (which is "NA"
-            // for a single video).
-            let file_prefix = match prefix_choice {
-                1 => format!("{:02} - ", index + 1),
-                2 => "%(upload_date)s_".to_string(),
-                _ => String::new(),
-            };
-
-            let folder_prefix = match folder_struct_choice {
-                1 => "%(playlist_title,uploader)s/".to_string(),
-                2 => "%(uploader)s/".to_string(),
-                3 => "%(upload_date>%Y)s/".to_string(),
-                4 => {
-                    if custom_folder_name.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{}/", custom_folder_name)
-                    }
-                }
-                _ => String::new(),
-            };
-
-            let template = format!(
-                "{}{}%(title)s.{}",
-                folder_prefix,
-                file_prefix,
-                if is_mp3 { "mp3" } else { "mp4" }
-            );
-
-            log_line(
-                &logs,
-                format!("[{}/{}] Fetching: {}", index + 1, total, video.title),
-            );
-
-            let settings = DownloadSettings {
-                ytdlp: &ytdlp_bin,
-                target_dir: &target_dir,
-                format: &format_flag,
-                bitrate,
-                is_mp3,
-                extras: extras_choice,
-                cookies: cookie_choice,
-            };
-
-            match download_item(&settings, &template, &video.url, &logs) {
-                Ok(Some(path)) => {
-                    bump_stat(&stats, true);
-                    log_line(
-                        &logs,
-                        format!("[{}/{}] Done: {}", index + 1, total, path.display()),
-                    );
-                }
-                Ok(None) => {
-                    bump_stat(&stats, true);
-                    log_line(
-                        &logs,
-                        format!(
-                            "[{}/{}] Done: {} (already present)",
-                            index + 1,
-                            total,
-                            video.title
-                        ),
-                    );
-                }
-                Err(reason) => {
-                    bump_stat(&stats, false);
-                    log_line(
-                        &logs,
-                        format!(
-                            "[{}/{}] Failed: {} ({})",
-                            index + 1,
-                            total,
-                            video.title,
-                            reason
-                        ),
-                    );
-                    if reason.contains("Sign in to confirm") || reason.contains("429") {
-                        log_line(
-                            &logs,
-                            "Hint: YouTube is rate limiting this IP or wants a sign-in. Wait a few minutes, or set YTDL_COOKIES_FROM_BROWSER=firefox (or YTDL_COOKIES=/path/cookies.txt) and run again.",
-                        );
-                    } else {
-                        log_line(&logs, "Hint: run `yt-dlp -U` if this keeps happening.");
-                    }
-                }
-            }
-        }
-        download_active.store(false, Ordering::Relaxed);
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1606,7 +1412,7 @@ fn step_index(state: AppState) -> usize {
         AppState::SelectExtrasOption => 5,
         AppState::SelectFormat => 6,
         AppState::SelectQuality => 7,
-        AppState::Downloading | AppState::Finished => 8,
+        AppState::Queue => 8,
         // The picker is not a step of its own; it borrows the bar of the
         // screen it was opened from.
         AppState::SelectCookies => 1,
@@ -1623,20 +1429,6 @@ fn panel(title: String) -> Block<'static> {
                 .fg(ACCENT_SOFT)
                 .add_modifier(Modifier::BOLD),
         ))
-}
-
-fn titled(title: &str, right: Option<String>) -> Block<'static> {
-    let block = panel(title.to_string());
-    match right {
-        Some(right) => block.title(
-            Line::from(Span::styled(
-                format!(" {} ", right),
-                Style::default().fg(MUTED),
-            ))
-            .alignment(Alignment::Right),
-        ),
-        None => block,
-    }
 }
 
 fn key_hint(label: &str, text: &str) -> Vec<Span<'static>> {
@@ -1758,15 +1550,19 @@ fn render_footer(
         | AppState::SelectQuality
         | AppState::SelectCookies => &[("↑↓", "choose"), ("Enter", "select"), ("Esc", "back")],
         AppState::InputCustomFolder => &[("Enter", "confirm"), ("Esc", "back")],
-        AppState::Downloading => &[("↑↓", "scroll log"), ("^C", "quit")],
-        AppState::Finished => &[("Enter", "exit"), ("Esc", "exit")],
+        AppState::Queue => &[
+            ("↑↓", "select"),
+            ("Enter", "pause/resume"),
+            ("x", "cancel"),
+            ("r", "retry"),
+            ("k/j", "move"),
+            ("+/-", "workers"),
+            ("Esc", "back"),
+        ],
     };
 
     let mut buttons: Vec<(String, Action)> = Vec::new();
-    if !matches!(
-        state,
-        AppState::Downloading | AppState::Finished | AppState::FetchingMetadata
-    ) {
+    if !matches!(state, AppState::Queue | AppState::FetchingMetadata) {
         buttons.push((
             format!("cookies: {}", cookie_label(cookie_choice)),
             Action::Cookies,
@@ -1791,8 +1587,16 @@ fn render_footer(
         | AppState::SelectCookies => {
             vec![("back", Action::Back), ("continue", Action::Confirm)]
         }
-        AppState::Downloading => Vec::new(),
-        AppState::Finished => vec![("exit", Action::Confirm)],
+        AppState::Queue => vec![
+            ("pause", Action::Confirm),
+            ("cancel", Action::Cancel),
+            ("retry", Action::Retry),
+            ("up", Action::MoveUp),
+            ("down", Action::MoveDown),
+            ("-", Action::FewerWorkers),
+            ("+", Action::MoreWorkers),
+            ("back", Action::Back),
+        ],
     };
     buttons.extend(
         per_state
@@ -2258,116 +2062,129 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             app.quality_index,
             &mut ui_hits,
         ),
-        AppState::Downloading | AppState::Finished => {
+        AppState::Queue => {
+            let (rows, total, running, max_concurrent, done, failed, log_rows, log_lines) = {
+                let state = app.queue.lock().unwrap_or_else(|e| e.into_inner());
+                let total = state.jobs.len();
+                let running = state
+                    .jobs
+                    .iter()
+                    .filter(|job| job.state == queue::JobState::Running)
+                    .count();
+                let done = state
+                    .jobs
+                    .iter()
+                    .filter(|job| job.state == queue::JobState::Done)
+                    .count();
+                let failed = state
+                    .jobs
+                    .iter()
+                    .filter(|job| {
+                        matches!(
+                            job.state,
+                            queue::JobState::Failed | queue::JobState::Canceled
+                        )
+                    })
+                    .count();
+
+                let rows: Vec<Line<'static>> = state
+                    .jobs
+                    .iter()
+                    .map(|job| {
+                        let (colour, mark) = match job.state {
+                            queue::JobState::Queued => (MUTED, "· "),
+                            queue::JobState::Running => (ACCENT, "▶ "),
+                            queue::JobState::Paused => (ACCENT_SOFT, "‖ "),
+                            queue::JobState::Done => (OK, "✓ "),
+                            queue::JobState::Failed => (ACCENT, "✗ "),
+                            queue::JobState::Canceled => (MUTED, "× "),
+                        };
+                        Line::from(vec![
+                            Span::styled(mark, Style::default().fg(colour)),
+                            Span::styled(
+                                format!("{:<8}", job.state.label()),
+                                Style::default().fg(colour),
+                            ),
+                            Span::styled(job.spec.title.clone(), Style::default().fg(TEXT)),
+                            Span::styled(
+                                format!("  {}", job.summary()),
+                                Style::default().fg(MUTED),
+                            ),
+                        ])
+                    })
+                    .collect();
+
+                let selected_log = state
+                    .jobs
+                    .get(app.queue_selected)
+                    .map(|job| Arc::clone(&job.log));
+                let (log_rows, log_lines) = match selected_log {
+                    Some(log) => {
+                        let lines = log.lock().unwrap_or_else(|e| e.into_inner());
+                        let rows: Vec<Line<'static>> = lines
+                            .iter()
+                            .rev()
+                            .take(300)
+                            .rev()
+                            .map(|line| {
+                                let style = if line.starts_with("ERR:") {
+                                    Style::default().fg(ACCENT)
+                                } else if line.starts_with("WARN:") {
+                                    Style::default().fg(WARN)
+                                } else if line.starts_with("[download]") {
+                                    Style::default().fg(MUTED)
+                                } else if line.starts_with('[') {
+                                    Style::default().fg(ACCENT_SOFT)
+                                } else {
+                                    Style::default().fg(TEXT)
+                                };
+                                Line::from(Span::styled(line.clone(), style))
+                            })
+                            .collect();
+                        (rows, lines.len())
+                    }
+                    None => (Vec::new(), 0),
+                };
+
+                (
+                    rows,
+                    total,
+                    running,
+                    state.max_concurrent,
+                    done,
+                    failed,
+                    log_rows,
+                    log_lines,
+                )
+            };
+
             let parts = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(3),
-                    Constraint::Length(3),
-                    Constraint::Min(4),
-                ])
+                .constraints([Constraint::Percentage(55), Constraint::Min(5)])
                 .split(body);
 
-            let (total, done, failed) = {
-                let stats = app.stats.lock().unwrap_or_else(|e| e.into_inner());
-                (stats.total, stats.done, stats.failed)
-            };
-            let handled = done + failed;
-            let finished = app.state == AppState::Finished;
-
-            let overall_percent = if total == 0 {
-                0
+            let selected = if total == 0 {
+                None
             } else {
-                ((handled.min(total) as f64 / total as f64) * 100.0) as u16
+                Some(app.queue_selected)
             };
-            let overall_label = if total == 0 {
-                "no files queued".to_string()
-            } else if failed > 0 {
-                format!("{}/{} files · {} failed", handled.min(total), total, failed)
-            } else {
-                format!("{}/{} files", handled.min(total), total)
-            };
-            let overall = Gauge::default()
-                .block(titled(" Batch progress ", Some(overall_label)))
-                .gauge_style(Style::default().fg(if failed > 0 { ACCENT } else { OK }))
-                .percent(overall_percent)
-                .label("");
-            f.render_widget(overall, parts[0]);
-
-            let logs_guard = app.logs.lock().unwrap_or_else(|e| e.into_inner());
-
-            if finished {
-                let summary = if failed > 0 {
-                    format!(
-                        "{} downloaded · {} failed. Read the log below, then press Enter or Esc.",
-                        done, failed
-                    )
-                } else {
-                    format!(
-                        "{} file{} downloaded. Press Enter or Esc to exit.",
-                        done,
-                        if done == 1 { "" } else { "s" }
-                    )
-                };
-                let result = Paragraph::new(Line::from(vec![
-                    Span::styled(
-                        " ✓ ",
-                        Style::default().fg(if failed > 0 { ACCENT } else { OK }),
-                    ),
-                    Span::styled(summary, Style::default().fg(TEXT)),
-                ]))
-                .wrap(Wrap { trim: true })
-                .block(panel(" Result ".to_string()));
-                f.render_widget(result, parts[1]);
-            } else {
-                let mut percent = 0u16;
-                let mut detail = String::from("waiting for yt-dlp…");
-                let re_percent =
-                    Regex::new(r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+(\S+)").unwrap();
-                for log in logs_guard.iter().rev() {
-                    if let Some(caps) = re_percent.captures(log) {
-                        if let Ok(value) = caps[1].parse::<f64>() {
-                            percent = value.clamp(0.0, 100.0) as u16;
-                            detail = format!("{}% of {}", &caps[1], &caps[2]);
-                        }
-                        break;
-                    }
-                }
-                let current = Gauge::default()
-                    .block(titled(" Current file ", Some(detail)))
-                    .gauge_style(Style::default().fg(ACCENT))
-                    .percent(percent)
-                    .label("");
-                f.render_widget(current, parts[1]);
-            }
-
-            let log_rows: Vec<Line<'static>> = logs_guard
-                .iter()
-                .rev()
-                .skip(app.log_scroll)
-                .take(400)
-                .map(|line| {
-                    let style = if line.starts_with("ERR:") {
-                        Style::default().fg(ACCENT)
-                    } else if line.starts_with("WARN:") {
-                        Style::default().fg(WARN)
-                    } else if line.starts_with("[download]") {
-                        Style::default().fg(MUTED)
-                    } else if line.starts_with('[') {
-                        Style::default().fg(ACCENT_SOFT)
-                    } else {
-                        Style::default().fg(TEXT)
-                    };
-                    Line::from(Span::styled(line.clone(), style))
-                })
-                .collect();
-
-            let count = logs_guard.len();
             render_rows(
                 f,
-                parts[2],
-                " Session log ".to_string(),
-                Some(format!("{} lines", count)),
+                parts[0],
+                format!(
+                    " Queue · {} jobs · {} running (max {}) ",
+                    total, running, max_concurrent
+                ),
+                Some(format!("{} done · {} failed", done, failed)),
+                rows,
+                selected,
+                &mut ui_hits,
+            );
+            render_rows(
+                f,
+                parts[1],
+                " Selected job log ".to_string(),
+                Some(format!("{} lines", log_lines)),
                 log_rows,
                 None,
                 &mut ui_hits,

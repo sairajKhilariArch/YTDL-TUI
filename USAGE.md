@@ -167,9 +167,23 @@ Each item is downloaded individually, so for a single video "playlist title / ch
 For MP4: `Best`, `1080p`, `720p`, `480p`, `360p`.
 For MP3: `Best` (VBR) or `320 / 256 / 192 / 128 kbps`.
 
-### Step 9 — Download
+### Step 9 — Queue
 
-Downloads run one item at a time. The gauge shows `Item 3/10 | 42.1% of 12.3MiB`, and the console panel streams `yt-dlp` output (`↑` / `↓` scrolls it). When the batch ends, the summary line reports how many files succeeded and how many failed. Press `Enter` or `Esc` to exit.
+Confirming the quality queues every selected video and opens the queue. The panel header reads `Queue · 4 jobs · 2 running (max 3)`: jobs run in parallel up to that limit.
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move the cursor |
+| `Enter` | Pause a queued or running job, resume a paused one, retry a finished one |
+| `x` | Cancel the highlighted job |
+| `r` | Retry it, which puts it back at the end of the queue |
+| `k` / `j` | Move it up / down the queue |
+| `+` / `-` | One more / one fewer simultaneous download (1–6) |
+| `Esc` | Back to the quality step, to queue more videos |
+
+Pausing or canceling stops that job's `yt-dlp` process and keeps its partial `.part` file; resuming continues from it when the server honours range requests (YouTube does). The lower panel shows the highlighted job's own log, and every job row shows its last progress line, its error, or the file it wrote.
+
+The footer buttons do the same with the mouse: `pause`, `cancel`, `retry`, `up`, `down`, `-`, `+`, `back`.
 
 ### Output naming
 

@@ -1,0 +1,509 @@
+//! Download queue: the jobs, the scheduler that runs them, and the controls
+//! for one job (pause, resume, cancel, retry, reorder).
+//!
+//! A job owns the exact yt-dlp command it will run, so changing the wizard
+//! after queueing never alters work already in the queue. Pause and cancel
+//! work by killing the child process; yt-dlp leaves a `.part` file behind, so
+//! resuming continues where it stopped.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::{log_line, read_stderr, read_stdout, yt_dlp_extras, yt_dlp_notes};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JobState {
+    Queued,
+    Running,
+    Paused,
+    Done,
+    Failed,
+    Canceled,
+}
+
+impl JobState {
+    pub fn label(self) -> &'static str {
+        match self {
+            JobState::Queued => "queued",
+            JobState::Running => "running",
+            JobState::Paused => "paused",
+            JobState::Done => "done",
+            JobState::Failed => "failed",
+            JobState::Canceled => "canceled",
+        }
+    }
+
+    /// No further work will happen without an explicit retry.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, JobState::Done | JobState::Failed | JobState::Canceled)
+    }
+}
+
+/// Everything one job needs; captured when the item is queued.
+pub struct JobSpec {
+    pub title: String,
+    pub url: String,
+    pub dir: PathBuf,
+    pub template: String,
+    pub format: String,
+    pub bitrate: String,
+    pub is_mp3: bool,
+    pub extras: usize,
+    pub cookies: usize,
+}
+
+pub struct Job {
+    pub id: usize,
+    pub spec: JobSpec,
+    pub state: JobState,
+    pub error: String,
+    pub output: Option<PathBuf>,
+    pub log: Arc<Mutex<Vec<String>>>,
+    child: Option<Child>,
+}
+
+impl Job {
+    /// One line describing where the job stands: its progress while running,
+    /// the reason it failed, or the file it produced.
+    pub fn summary(&self) -> String {
+        if self.state == JobState::Failed && !self.error.is_empty() {
+            return self.error.clone();
+        }
+        if let Some(path) = &self.output {
+            return path.display().to_string();
+        }
+        if let Ok(log) = self.log.lock() {
+            if let Some(line) = log.iter().rev().find(|line| line.starts_with("[download]")) {
+                return line.trim().to_string();
+            }
+        }
+        String::new()
+    }
+}
+
+pub struct QueueState {
+    pub jobs: Vec<Job>,
+    /// How many jobs may run at once.
+    pub max_concurrent: usize,
+    next_id: usize,
+}
+
+pub type Queue = Arc<Mutex<QueueState>>;
+
+pub fn new_queue(max_concurrent: usize) -> Queue {
+    Arc::new(Mutex::new(QueueState {
+        jobs: Vec::new(),
+        max_concurrent: max_concurrent.max(1),
+        next_id: 0,
+    }))
+}
+
+fn find(queue: &Queue, id: usize) -> Option<usize> {
+    let state = queue.lock().ok()?;
+    state.jobs.iter().position(|job| job.id == id)
+}
+
+fn state_of(queue: &Queue, id: usize) -> Option<JobState> {
+    let state = queue.lock().ok()?;
+    state
+        .jobs
+        .iter()
+        .find(|job| job.id == id)
+        .map(|job| job.state)
+}
+
+/// Adds jobs at the end of the queue and returns the index of the first one.
+pub fn enqueue(queue: &Queue, specs: Vec<JobSpec>) -> usize {
+    let mut state = match queue.lock() {
+        Ok(state) => state,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let first = state.jobs.len();
+    for spec in specs {
+        let id = state.next_id;
+        state.next_id += 1;
+        state.jobs.push(Job {
+            id,
+            spec,
+            state: JobState::Queued,
+            error: String::new(),
+            output: None,
+            log: Arc::new(Mutex::new(Vec::new())),
+            child: None,
+        });
+    }
+    first
+}
+
+/// Jobs are addressed by id, never by position: reordering the list while a
+/// job runs must not make a worker update (or kill) a different job.
+fn with_job(queue: &Queue, id: usize, change: impl FnOnce(&mut Job)) {
+    if let Ok(mut state) = queue.lock() {
+        if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
+            change(job);
+        }
+    }
+}
+
+/// Pauses a queued or running job. A running one is killed and keeps its
+/// partial file, so resuming continues from there.
+pub fn pause(queue: &Queue, index: usize) {
+    with_job(queue, index, |job| {
+        if matches!(job.state, JobState::Queued | JobState::Running) {
+            job.state = JobState::Paused;
+        }
+    });
+}
+
+pub fn resume(queue: &Queue, index: usize) {
+    with_job(queue, index, |job| {
+        if job.state == JobState::Paused {
+            job.state = JobState::Queued;
+        }
+    });
+}
+
+pub fn cancel(queue: &Queue, index: usize) {
+    with_job(queue, index, |job| {
+        if !job.state.is_terminal() {
+            job.state = JobState::Canceled;
+        }
+    });
+}
+
+/// Puts a failed, canceled or finished job back at the end of the queue.
+pub fn retry(queue: &Queue, index: usize) {
+    with_job(queue, index, |job| {
+        if job.state.is_terminal() {
+            job.state = JobState::Queued;
+            job.error.clear();
+            job.output = None;
+            if let Ok(mut log) = job.log.lock() {
+                log.clear();
+            }
+        }
+    });
+}
+
+/// Swaps a queued job with its neighbour; running jobs stay where they are.
+pub fn move_job(queue: &Queue, index: usize, up: bool) {
+    if let Ok(mut state) = queue.lock() {
+        let len = state.jobs.len();
+        if index >= len {
+            return;
+        }
+        let other = if up {
+            if index == 0 {
+                return;
+            }
+            index - 1
+        } else {
+            if index + 1 >= len {
+                return;
+            }
+            index + 1
+        };
+        if state.jobs[index].state == JobState::Running
+            || state.jobs[other].state == JobState::Running
+        {
+            return;
+        }
+        state.jobs.swap(index, other);
+    }
+}
+
+pub fn set_max_concurrent(queue: &Queue, max: usize) {
+    if let Ok(mut state) = queue.lock() {
+        state.max_concurrent = max.clamp(1, 6);
+    }
+}
+
+/// Runs the queue: whenever a slot is free, the next queued job is started.
+pub fn start_supervisor(queue: Queue, ytdlp: PathBuf) {
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_millis(120));
+
+            let mut started: Vec<usize> = Vec::new();
+            {
+                let mut state = match queue.lock() {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let max = state.max_concurrent.max(1);
+                let mut running = state
+                    .jobs
+                    .iter()
+                    .filter(|job| job.state == JobState::Running)
+                    .count();
+                for job in state.jobs.iter_mut() {
+                    if running >= max {
+                        break;
+                    }
+                    if job.state == JobState::Queued {
+                        job.state = JobState::Running;
+                        job.error.clear();
+                        started.push(job.id);
+                        running += 1;
+                    }
+                }
+            }
+
+            for id in started {
+                let queue = Arc::clone(&queue);
+                let ytdlp = ytdlp.clone();
+                thread::spawn(move || run_job(&queue, id, &ytdlp));
+            }
+        }
+    });
+}
+
+fn log_lines(queue: &Queue, id: usize, lines: Vec<String>) {
+    with_job(queue, id, |job| {
+        if let Ok(mut log) = job.log.lock() {
+            log.extend(lines);
+        }
+    });
+}
+
+fn finish(queue: &Queue, id: usize, state: JobState, error: String, output: Option<PathBuf>) {
+    with_job(queue, id, |job| {
+        job.state = state;
+        job.error = error;
+        job.output = output;
+        job.child = None;
+    });
+}
+
+/// Downloads one job, escalating the way the single-file path always did: the
+/// chosen settings first, then other YouTube clients, then a bare download
+/// without post-processing. A 429 or the bot check is answered with a pause
+/// instead of an immediate retry.
+fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
+    let index = match find(queue, id) {
+        Some(index) => index,
+        None => return,
+    };
+
+    let (spec, log) = {
+        let state = match queue.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let job = match state.jobs.get(index) {
+            Some(job) => job,
+            None => return,
+        };
+        (
+            JobSpec {
+                title: job.spec.title.clone(),
+                url: job.spec.url.clone(),
+                dir: job.spec.dir.clone(),
+                template: job.spec.template.clone(),
+                format: job.spec.format.clone(),
+                bitrate: job.spec.bitrate.clone(),
+                is_mp3: job.spec.is_mp3,
+                extras: job.spec.extras,
+                cookies: job.spec.cookies,
+            },
+            Arc::clone(&job.log),
+        )
+    };
+
+    if let Err(error) = fs::create_dir_all(&spec.dir) {
+        log_line(
+            &log,
+            format!("ERR: could not create {}: {}", spec.dir.display(), error),
+        );
+        finish(queue, id, JobState::Failed, error.to_string(), None);
+        return;
+    }
+
+    log_line(&log, format!("Saving to: {}", spec.dir.display()));
+    log_line(&log, format!("Using yt-dlp: {}", ytdlp.display()));
+    log_lines(queue, id, yt_dlp_notes(spec.cookies));
+
+    let mut last_error = String::new();
+
+    for attempt in 0..4u8 {
+        if state_of(queue, id) != Some(JobState::Running) {
+            return;
+        }
+
+        if attempt > 0 {
+            log_line(
+                &log,
+                format!("  retry {}/3 - previous attempt: {}", attempt, last_error),
+            );
+            let throttle = last_error.contains("429")
+                || last_error.contains("Sign in to confirm")
+                || last_error.contains("not a bot");
+            let seconds = if throttle { 4 * u64::from(attempt) } else { 1 };
+            for _ in 0..seconds * 10 {
+                thread::sleep(Duration::from_millis(100));
+                if state_of(queue, id) != Some(JobState::Running) {
+                    return;
+                }
+            }
+        }
+
+        let mut cmd = Command::new(ytdlp);
+        cmd.arg("-P").arg(&spec.dir);
+        cmd.args(["-f", &spec.format]);
+        cmd.args([
+            "--no-playlist",
+            "--ignore-errors",
+            "--no-overwrites",
+            "--continue",
+        ]);
+        cmd.args([
+            "--retries",
+            "10",
+            "--fragment-retries",
+            "10",
+            "--retry-sleep",
+            "1",
+        ]);
+        cmd.args(yt_dlp_extras(spec.cookies));
+
+        if attempt > 0 {
+            cmd.args([
+                "--extractor-args",
+                "youtube:player_client=android_vr,tv,web_safari",
+            ]);
+        }
+
+        if attempt < 2 {
+            cmd.args([
+                "--embed-thumbnail",
+                "--add-metadata",
+                "--convert-thumbnails",
+                "jpg",
+            ]);
+            if spec.extras == 1 || spec.extras == 3 {
+                cmd.args(["--write-auto-subs", "--embed-subs", "--sub-langs", "en.*"]);
+            }
+            if spec.extras == 2 || spec.extras == 3 {
+                cmd.arg("--embed-chapters");
+            }
+        }
+
+        if spec.is_mp3 {
+            cmd.args([
+                "-x",
+                "--audio-format",
+                "mp3",
+                "--audio-quality",
+                &spec.bitrate,
+            ]);
+        } else {
+            cmd.args(["--merge-output-format", "mp4"]);
+        }
+
+        cmd.arg("-o")
+            .arg(&spec.template)
+            .args(["--print", "after_move:FILE::%(filepath)s"])
+            .args(["--newline", "--progress"])
+            .arg(&spec.url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                last_error = format!("could not start yt-dlp: {}", error);
+                continue;
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stdout_logs = Arc::clone(&log);
+        let stderr_logs = Arc::clone(&log);
+        let stdout_handle = stdout.map(|out| thread::spawn(move || read_stdout(out, &stdout_logs)));
+        let stderr_handle = stderr.map(|err| thread::spawn(move || read_stderr(err, &stderr_logs)));
+
+        // Hand the process over so pause and cancel can kill it.
+        with_job(queue, id, |job| job.child = Some(child));
+
+        let status = loop {
+            let mut exit = None;
+            let mut stop = false;
+            {
+                let mut state = match queue.lock() {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
+                    stop = job.state != JobState::Running;
+                    if !stop {
+                        if let Some(child) = job.child.as_mut() {
+                            if let Ok(Some(done)) = child.try_wait() {
+                                exit = Some(done);
+                            }
+                        }
+                    }
+                    if exit.is_some() {
+                        job.child = None;
+                    }
+                }
+            }
+
+            if stop {
+                // Paused or canceled while running: end the process and leave
+                // the job in the state the user chose.
+                if let Ok(mut state) = queue.lock() {
+                    if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
+                        if let Some(mut child) = job.child.take() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                        }
+                    }
+                }
+                return;
+            }
+
+            match exit {
+                Some(status) => break status,
+                None => thread::sleep(Duration::from_millis(80)),
+            }
+        };
+
+        let written = stdout_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let error = stderr_handle
+            .and_then(|handle| handle.join().ok())
+            .flatten();
+
+        if state_of(queue, id) != Some(JobState::Running) {
+            return;
+        }
+
+        if let Some(path) = written.into_iter().find(|path| path.is_file()) {
+            log_line(&log, format!("Done: {}", path.display()));
+            finish(queue, id, JobState::Done, String::new(), Some(path));
+            return;
+        }
+        if status.success() {
+            log_line(&log, "Done: file already present".to_string());
+            finish(queue, id, JobState::Done, String::new(), None);
+            return;
+        }
+
+        last_error = error.unwrap_or_else(|| "no file was produced".to_string());
+    }
+
+    log_line(&log, format!("Failed: {}", last_error));
+    if last_error.contains("Sign in to confirm") || last_error.contains("429") {
+        log_line(
+            &log,
+            "Hint: YouTube is throttling this address. Press r to retry, or press c and pick the browser you are signed in to YouTube with.",
+        );
+    }
+    finish(queue, id, JobState::Failed, last_error, None);
+}
