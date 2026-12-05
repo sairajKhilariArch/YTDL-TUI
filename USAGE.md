@@ -83,6 +83,19 @@ For development, `cargo run` works the same way. Pre-built binaries are on the [
 
 The TUI has nine steps, shown as tabs across the top. `Esc` goes back one step, `Ctrl+C` quits at any time.
 
+Everything is clickable with the mouse as well:
+
+| Mouse | Action |
+| --- | --- |
+| Click a list row | Highlight it |
+| Click the highlighted row again | Open it (folders) or confirm it (options) |
+| Click a video row | Toggle its checkbox and move the cursor there |
+| Click a button at the bottom right | `back`, `fetch`, `all`, `none`, `continue`, `use folder`, `quit`, `exit` |
+| Scroll wheel | Move through the list, or scroll the session log while downloading |
+| Right-click | Go back one step (never while downloading) |
+
+Hovering over a row or button highlights it, so you can see what a click will do.
+
 ### Step 1 — Destination
 
 Browse folders, then confirm where files are saved.

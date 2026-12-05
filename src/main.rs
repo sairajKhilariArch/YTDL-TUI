@@ -105,9 +105,7 @@ fn ensure_ytdlp_exists() -> PathBuf {
     }
 
     if is_in_path("yt-dlp") {
-        eprintln!(
-            "Could not download yt-dlp, using the copy on PATH (it may be outdated)."
-        );
+        eprintln!("Could not download yt-dlp, using the copy on PATH (it may be outdated).");
         return PathBuf::from("yt-dlp");
     }
 
@@ -149,7 +147,10 @@ fn last_error(logs: &Arc<Mutex<Vec<String>>>) -> String {
 }
 
 use crossterm::{
-    event::{self, Event, KeyCode},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, MouseButton, MouseEvent,
+        MouseEventKind,
+    },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -189,6 +190,18 @@ enum AppState {
     SelectQuality,
     Downloading,
     Finished,
+}
+
+/// Something on screen the user can click.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Action {
+    /// A list row, by index in the current list.
+    Row(usize),
+    Confirm,
+    Back,
+    Quit,
+    SelectAll,
+    SelectNone,
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +277,11 @@ struct App {
 
     // Frame counter used for the loading animation
     tick: u64,
+
+    // Areas recorded while rendering, so mouse clicks can be mapped to actions
+    hit_areas: Vec<(Rect, Action)>,
+    hovered: Option<Action>,
+    should_quit: bool,
 }
 
 impl App {
@@ -321,6 +339,9 @@ impl App {
             stats: Arc::new(Mutex::new(DownloadStats::default())),
             status_message: String::new(),
             tick: 0,
+            hit_areas: Vec::new(),
+            hovered: None,
+            should_quit: false,
         };
         app.refresh_directory();
         app
@@ -357,6 +378,20 @@ impl App {
             AppState::Finished => AppState::Finished,
         };
     }
+
+    /// The clickable area under a screen position, if there is one.
+    fn hit(&self, column: u16, row: u16) -> Option<Action> {
+        self.hit_areas
+            .iter()
+            .rev()
+            .find(|(rect, _)| {
+                column >= rect.x
+                    && column < rect.x + rect.width
+                    && row >= rect.y
+                    && row < rect.y + rect.height
+            })
+            .map(|(_, action)| *action)
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -365,7 +400,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = YTDLP_PATH.set(ytdlp_path);
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -373,7 +408,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let res = run_app(&mut terminal, &mut app);
 
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture
+    )?;
     terminal.show_cursor()?;
 
     if let Err(err) = res {
@@ -395,7 +434,15 @@ fn run_app<B: ratatui::backend::Backend>(
         }
 
         if event::poll(Duration::from_millis(100))? {
-            if let Event::Key(key) = event::read()? {
+            let event = event::read()?;
+            if let Event::Mouse(mouse) = &event {
+                handle_mouse(app, mouse.clone());
+                if app.should_quit {
+                    return Ok(());
+                }
+                continue;
+            }
+            if let Event::Key(key) = event {
                 if key.kind != crossterm::event::KeyEventKind::Press {
                     continue;
                 }
@@ -408,8 +455,7 @@ fn run_app<B: ratatui::backend::Backend>(
 
                 match key.code {
                     KeyCode::Esc => {
-                        if app.state == AppState::SelectDirectory
-                            || app.state == AppState::Finished
+                        if app.state == AppState::SelectDirectory || app.state == AppState::Finished
                         {
                             return Ok(());
                         } else if app.state != AppState::Downloading {
@@ -476,137 +522,226 @@ fn run_app<B: ratatui::backend::Backend>(
                             app.refresh_directory();
                         }
                     }
-                    KeyCode::Down => match app.state {
-                        AppState::SelectDirectory => {
-                            if !app.dir_entries.is_empty() {
-                                app.dir_selected_index =
-                                    (app.dir_selected_index + 1) % app.dir_entries.len();
-                            }
+                    KeyCode::Down => move_selection(app, true),
+                    KeyCode::Up => move_selection(app, false),
+                    KeyCode::Enter => {
+                        if confirm_state(app) {
+                            return Ok(());
                         }
-                        AppState::SelectVideos => {
-                            if let Ok(videos) = app.fetched_videos.lock() {
-                                if !videos.is_empty() {
-                                    app.video_selected_index =
-                                        (app.video_selected_index + 1) % videos.len();
-                                }
-                            }
-                        }
-                        AppState::SelectFolderStructure => {
-                            app.folder_structure_index =
-                                (app.folder_structure_index + 1) % app.folder_structures.len();
-                        }
-                        AppState::SelectPrefixOption => {
-                            app.prefix_option_index =
-                                (app.prefix_option_index + 1) % app.prefix_options.len();
-                        }
-                        AppState::SelectExtrasOption => {
-                            app.extras_option_index =
-                                (app.extras_option_index + 1) % app.extras_options.len();
-                        }
-                        AppState::SelectFormat => {
-                            app.format_index = (app.format_index + 1) % app.formats.len();
-                        }
-                        AppState::SelectQuality => {
-                            app.quality_index = (app.quality_index + 1) % app.qualities.len();
-                        }
-                        AppState::Downloading | AppState::Finished => {
-                            app.log_scroll = app.log_scroll.saturating_add(1);
-                        }
-                        _ => {}
-                    },
-                    KeyCode::Up => match app.state {
-                        AppState::SelectDirectory => {
-                            if app.dir_selected_index > 0 {
-                                app.dir_selected_index -= 1;
-                            }
-                        }
-                        AppState::SelectVideos => {
-                            if app.video_selected_index > 0 {
-                                app.video_selected_index -= 1;
-                            }
-                        }
-                        AppState::SelectFolderStructure => {
-                            if app.folder_structure_index > 0 {
-                                app.folder_structure_index -= 1;
-                            }
-                        }
-                        AppState::SelectPrefixOption => {
-                            if app.prefix_option_index > 0 {
-                                app.prefix_option_index -= 1;
-                            }
-                        }
-                        AppState::SelectExtrasOption => {
-                            if app.extras_option_index > 0 {
-                                app.extras_option_index -= 1;
-                            }
-                        }
-                        AppState::SelectFormat => {
-                            if app.format_index > 0 {
-                                app.format_index -= 1;
-                            }
-                        }
-                        AppState::SelectQuality => {
-                            if app.quality_index > 0 {
-                                app.quality_index -= 1;
-                            }
-                        }
-                        AppState::Downloading | AppState::Finished => {
-                            app.log_scroll = app.log_scroll.saturating_sub(1);
-                        }
-                        _ => {}
-                    },
-                    KeyCode::Enter => match app.state {
-                        AppState::SelectDirectory => {
-                            // Enter confirms the folder currently shown as the
-                            // destination; → opens the highlighted subfolder.
-                            app.status_message.clear();
-                            app.state = AppState::InputQuery;
-                        }
-                        AppState::InputQuery => {
-                            if !app.query_input.trim().is_empty() {
-                                app.state = AppState::FetchingMetadata;
-                                start_fetch_metadata_thread(app);
-                            }
-                        }
-                        AppState::SelectVideos => {
-                            if let Ok(videos) = app.fetched_videos.lock() {
-                                if videos.iter().any(|v| v.selected) {
-                                    app.state = AppState::SelectFolderStructure;
-                                }
-                            }
-                        }
-                        AppState::SelectFolderStructure => {
-                            if app.folder_structure_index == 4 {
-                                app.state = AppState::InputCustomFolder;
-                            } else {
-                                app.state = AppState::SelectPrefixOption;
-                            }
-                        }
-                        AppState::InputCustomFolder => {
-                            if !app.custom_folder_input.trim().is_empty() {
-                                app.state = AppState::SelectPrefixOption;
-                            }
-                        }
-                        AppState::SelectPrefixOption => {
-                            app.state = AppState::SelectExtrasOption;
-                        }
-                        AppState::SelectExtrasOption => {
-                            app.state = AppState::SelectFormat;
-                        }
-                        AppState::SelectFormat => {
-                            app.state = AppState::SelectQuality;
-                        }
-                        AppState::SelectQuality => {
-                            app.state = AppState::Downloading;
-                            start_batch_download_thread(app);
-                        }
-                        AppState::Finished => return Ok(()),
-                        _ => {}
-                    },
+                    }
                     _ => {}
                 }
             }
         }
+    }
+}
+
+/// Advances the current screen, exactly like pressing Enter. Returns true when
+/// the app should exit.
+fn confirm_state(app: &mut App) -> bool {
+    match app.state {
+        AppState::SelectDirectory => {
+            // Enter confirms the folder currently shown as the destination;
+            // → opens the highlighted subfolder.
+            app.status_message.clear();
+            app.state = AppState::InputQuery;
+        }
+        AppState::InputQuery => {
+            if !app.query_input.trim().is_empty() {
+                app.state = AppState::FetchingMetadata;
+                start_fetch_metadata_thread(app);
+            }
+        }
+        AppState::SelectVideos => {
+            let any_selected = app
+                .fetched_videos
+                .lock()
+                .map(|videos| videos.iter().any(|video| video.selected))
+                .unwrap_or(false);
+            if any_selected {
+                app.state = AppState::SelectFolderStructure;
+            }
+        }
+        AppState::SelectFolderStructure => {
+            if app.folder_structure_index == 4 {
+                app.state = AppState::InputCustomFolder;
+            } else {
+                app.state = AppState::SelectPrefixOption;
+            }
+        }
+        AppState::InputCustomFolder => {
+            if !app.custom_folder_input.trim().is_empty() {
+                app.state = AppState::SelectPrefixOption;
+            }
+        }
+        AppState::SelectPrefixOption => app.state = AppState::SelectExtrasOption,
+        AppState::SelectExtrasOption => app.state = AppState::SelectFormat,
+        AppState::SelectFormat => app.state = AppState::SelectQuality,
+        AppState::SelectQuality => {
+            app.state = AppState::Downloading;
+            start_batch_download_thread(app);
+        }
+        AppState::Finished => return true,
+        AppState::FetchingMetadata | AppState::Downloading => {}
+    }
+
+    false
+}
+
+fn next_index(current: usize, total: usize, forward: bool) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    if forward {
+        (current + 1) % total
+    } else if current == 0 {
+        total - 1
+    } else {
+        current - 1
+    }
+}
+
+/// Moves the highlight on list screens, or scrolls the log while downloading.
+fn move_selection(app: &mut App, forward: bool) {
+    match app.state {
+        AppState::SelectDirectory => {
+            let total = app.dir_entries.len();
+            app.dir_selected_index = next_index(app.dir_selected_index, total, forward);
+        }
+        AppState::SelectVideos => {
+            let total = app
+                .fetched_videos
+                .lock()
+                .map(|videos| videos.len())
+                .unwrap_or(0);
+            app.video_selected_index = next_index(app.video_selected_index, total, forward);
+        }
+        AppState::SelectFolderStructure => {
+            app.folder_structure_index = next_index(
+                app.folder_structure_index,
+                app.folder_structures.len(),
+                forward,
+            );
+        }
+        AppState::SelectPrefixOption => {
+            app.prefix_option_index =
+                next_index(app.prefix_option_index, app.prefix_options.len(), forward);
+        }
+        AppState::SelectExtrasOption => {
+            app.extras_option_index =
+                next_index(app.extras_option_index, app.extras_options.len(), forward);
+        }
+        AppState::SelectFormat => {
+            app.format_index = next_index(app.format_index, app.formats.len(), forward);
+        }
+        AppState::SelectQuality => {
+            app.quality_index = next_index(app.quality_index, app.qualities.len(), forward);
+        }
+        AppState::Downloading | AppState::Finished => {
+            app.log_scroll = if forward {
+                app.log_scroll.saturating_add(1)
+            } else {
+                app.log_scroll.saturating_sub(1)
+            };
+        }
+        AppState::InputQuery | AppState::FetchingMetadata | AppState::InputCustomFolder => {}
+    }
+}
+
+fn option_index(app: &App) -> usize {
+    match app.state {
+        AppState::SelectFolderStructure => app.folder_structure_index,
+        AppState::SelectPrefixOption => app.prefix_option_index,
+        AppState::SelectExtrasOption => app.extras_option_index,
+        AppState::SelectFormat => app.format_index,
+        AppState::SelectQuality => app.quality_index,
+        _ => 0,
+    }
+}
+
+fn set_option_index(app: &mut App, index: usize) {
+    match app.state {
+        AppState::SelectFolderStructure => app.folder_structure_index = index,
+        AppState::SelectPrefixOption => app.prefix_option_index = index,
+        AppState::SelectExtrasOption => app.extras_option_index = index,
+        AppState::SelectFormat => app.format_index = index,
+        AppState::SelectQuality => app.quality_index = index,
+        _ => {}
+    }
+}
+
+fn set_all_selected(app: &mut App, selected: bool) {
+    if let Ok(mut videos) = app.fetched_videos.lock() {
+        for video in videos.iter_mut() {
+            video.selected = selected;
+        }
+    }
+}
+
+fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+    match mouse.kind {
+        MouseEventKind::Moved => app.hovered = app.hit(mouse.column, mouse.row),
+        MouseEventKind::ScrollUp => move_selection(app, false),
+        MouseEventKind::ScrollDown => move_selection(app, true),
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(action) = app.hit(mouse.column, mouse.row) {
+                run_action(app, action);
+            }
+        }
+        MouseEventKind::Down(MouseButton::Right) => run_action(app, Action::Back),
+        _ => {}
+    }
+}
+
+fn run_action(app: &mut App, action: Action) {
+    match action {
+        Action::Confirm => {
+            if confirm_state(app) {
+                app.should_quit = true;
+            }
+        }
+        Action::Back => {
+            if app.state != AppState::Downloading && app.state != AppState::Finished {
+                app.go_back();
+            }
+        }
+        Action::Quit => app.should_quit = true,
+        Action::SelectAll => set_all_selected(app, true),
+        Action::SelectNone => set_all_selected(app, false),
+        Action::Row(index) => match app.state {
+            AppState::SelectDirectory => {
+                if app.dir_selected_index == index {
+                    if let Some(path) = app.dir_entries.get(index).cloned() {
+                        app.current_dir = path;
+                        app.refresh_directory();
+                    }
+                } else {
+                    app.dir_selected_index = index;
+                }
+            }
+            AppState::SelectVideos => {
+                if let Ok(mut videos) = app.fetched_videos.lock() {
+                    if let Some(video) = videos.get_mut(index) {
+                        video.selected = !video.selected;
+                    }
+                }
+                app.video_selected_index = index;
+            }
+            AppState::SelectFolderStructure
+            | AppState::SelectPrefixOption
+            | AppState::SelectExtrasOption
+            | AppState::SelectFormat
+            | AppState::SelectQuality => {
+                if option_index(app) == index {
+                    if confirm_state(app) {
+                        app.should_quit = true;
+                    }
+                } else {
+                    set_option_index(app, index);
+                }
+            }
+            _ => {}
+        },
     }
 }
 
@@ -839,7 +974,14 @@ fn download_item(
         // Each item is downloaded individually, so a video that also belongs to
         // a playlist must not drag the whole playlist in.
         cmd.args(["--no-playlist", "--ignore-errors", "--no-overwrites"]);
-        cmd.args(["--retries", "10", "--fragment-retries", "10", "--retry-sleep", "1"]);
+        cmd.args([
+            "--retries",
+            "10",
+            "--fragment-retries",
+            "10",
+            "--retry-sleep",
+            "1",
+        ]);
 
         if attempt > 0 {
             // The default client answers 403 for many videos; these keep serving
@@ -1105,7 +1247,24 @@ const WARN: Color = Color::Rgb(232, 199, 122);
 const MUTED: Color = Color::Rgb(128, 126, 138);
 const TEXT: Color = Color::Rgb(236, 234, 240);
 const CHIP_BG: Color = Color::Rgb(44, 31, 35);
+const HOVER_BG: Color = Color::Rgb(28, 28, 34);
 const BORDER: Color = Color::Rgb(58, 54, 64);
+
+/// Clickable areas collected while rendering one frame.
+struct UiHits {
+    areas: Vec<(Rect, Action)>,
+    hovered: Option<Action>,
+}
+
+impl UiHits {
+    fn add(&mut self, rect: Rect, action: Action) {
+        self.areas.push((rect, action));
+    }
+
+    fn is_hovered(&self, action: Action) -> bool {
+        self.hovered == Some(action)
+    }
+}
 
 const STEP_NAMES: [&str; 9] = [
     "Destination",
@@ -1173,7 +1332,9 @@ fn panel(title: String) -> Block<'static> {
         .border_style(Style::default().fg(BORDER))
         .title(Span::styled(
             format!(" {} ", title),
-            Style::default().fg(ACCENT_SOFT).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(ACCENT_SOFT)
+                .add_modifier(Modifier::BOLD),
         ))
 }
 
@@ -1265,7 +1426,7 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     f.render_widget(right, parts[1]);
 }
 
-fn render_footer(f: &mut ratatui::Frame, area: Rect, state: AppState) {
+fn render_footer(f: &mut ratatui::Frame, area: Rect, state: AppState, ui: &mut UiHits) {
     let hints: &[(&str, &str)] = match state {
         AppState::SelectDirectory => &[
             ("↑↓", "move"),
@@ -1294,18 +1455,84 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, state: AppState) {
         AppState::Finished => &[("Enter", "exit"), ("Esc", "exit")],
     };
 
+    let buttons: Vec<(&str, Action)> = match state {
+        AppState::SelectDirectory => vec![("quit", Action::Quit), ("use folder", Action::Confirm)],
+        AppState::InputQuery => vec![("back", Action::Back), ("fetch", Action::Confirm)],
+        AppState::FetchingMetadata => vec![("cancel", Action::Back)],
+        AppState::SelectVideos => vec![
+            ("all", Action::SelectAll),
+            ("none", Action::SelectNone),
+            ("back", Action::Back),
+            ("continue", Action::Confirm),
+        ],
+        AppState::SelectFolderStructure
+        | AppState::SelectPrefixOption
+        | AppState::SelectExtrasOption
+        | AppState::SelectFormat
+        | AppState::SelectQuality
+        | AppState::InputCustomFolder => {
+            vec![("back", Action::Back), ("continue", Action::Confirm)]
+        }
+        AppState::Downloading => Vec::new(),
+        AppState::Finished => vec![("exit", Action::Confirm)],
+    };
+
+    let row = Rect {
+        x: area.x,
+        y: area.y + 1,
+        width: area.width,
+        height: 1,
+    };
+
+    f.render_widget(
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(Style::default().fg(BORDER)),
+        area,
+    );
+
+    let widths: Vec<u16> = buttons
+        .iter()
+        .map(|(label, _)| label.chars().count() as u16 + 2)
+        .collect();
+    let buttons_width: u16 = widths.iter().sum::<u16>() + buttons.len().saturating_sub(1) as u16;
+    let mut x = row.x + row.width.saturating_sub(buttons_width);
+
+    for ((label, action), width) in buttons.iter().zip(widths.iter()) {
+        let rect = Rect {
+            x,
+            y: row.y,
+            width: *width,
+            height: 1,
+        };
+        let style = if ui.is_hovered(*action) {
+            Style::default()
+                .fg(Color::Black)
+                .bg(ACCENT)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(ACCENT_SOFT).bg(CHIP_BG)
+        };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(format!(" {} ", label), style))),
+            rect,
+        );
+        ui.add(rect, *action);
+        x = x.saturating_add(width + 1);
+    }
+
     let mut spans: Vec<Span> = Vec::new();
     for (label, text) in hints {
         spans.extend(key_hint(label, text));
         spans.push(Span::raw(" "));
     }
-
-    let footer = Paragraph::new(Line::from(spans)).block(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(Style::default().fg(BORDER)),
-    );
-    f.render_widget(footer, area);
+    let hints_area = Rect {
+        x: row.x,
+        y: row.y,
+        width: row.width.saturating_sub(buttons_width + 1),
+        height: 1,
+    };
+    f.render_widget(Paragraph::new(Line::from(spans)), hints_area);
 }
 
 /// First and last visible row for a windowed list.
@@ -1327,8 +1554,19 @@ fn render_rows(
     right_title: Option<String>,
     rows: Vec<Line<'static>>,
     selected: Option<usize>,
+    ui: &mut UiHits,
 ) {
-    let inner = area.height.saturating_sub(2) as usize;
+    let mut block = panel(title);
+    if let Some(right) = right_title {
+        block = block.title(
+            Line::from(Span::styled(
+                format!("{} ", right),
+                Style::default().fg(MUTED),
+            ))
+            .alignment(Alignment::Right),
+        );
+    }
+    let inner = block.inner(area);
     let total = rows.len();
 
     let mut items: Vec<ListItem> = Vec::new();
@@ -1339,9 +1577,17 @@ fn render_rows(
         ))));
     } else {
         let sel = selected.unwrap_or(0);
-        let (start, end) = window(sel, total, inner.max(1));
+        let (start, end) = window(sel, total, (inner.height as usize).max(1));
         for index in start..end {
             let is_selected = selected == Some(index);
+            let row_rect = Rect {
+                x: inner.x,
+                y: inner.y + (index - start) as u16,
+                width: inner.width,
+                height: 1,
+            };
+            ui.add(row_rect, Action::Row(index));
+
             let mut spans: Vec<Span> = Vec::with_capacity(rows[index].spans.len() + 1);
             spans.push(Span::styled(
                 if is_selected { "▸ " } else { "  " },
@@ -1352,17 +1598,11 @@ fn render_rows(
             let mut item = ListItem::new(Line::from(spans));
             if is_selected {
                 item = item.style(Style::default().bg(CHIP_BG));
+            } else if ui.is_hovered(Action::Row(index)) {
+                item = item.style(Style::default().bg(HOVER_BG));
             }
             items.push(item);
         }
-    }
-
-    let mut block = panel(title);
-    if let Some(right) = right_title {
-        block = block.title(
-            Line::from(Span::styled(format!("{} ", right), Style::default().fg(MUTED)))
-                .alignment(Alignment::Right),
-        );
     }
 
     f.render_widget(List::new(items).block(block), area);
@@ -1375,6 +1615,7 @@ fn render_options(
     options: &[&str],
     descriptions: &[&str],
     selected: usize,
+    ui: &mut UiHits,
 ) {
     let parts = Layout::default()
         .direction(Direction::Vertical)
@@ -1411,6 +1652,7 @@ fn render_options(
         Some(right),
         rows,
         Some(selected),
+        ui,
     );
 
     let description = descriptions.get(selected).copied().unwrap_or_default();
@@ -1464,6 +1706,11 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
     render_top_bar(f, chunks[0], app);
     let body = chunks[1];
 
+    let mut ui_hits = UiHits {
+        areas: Vec::new(),
+        hovered: app.hovered,
+    };
+
     match app.state {
         AppState::SelectDirectory => {
             let rows: Vec<Line<'static>> = app
@@ -1495,6 +1742,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 Some(format!("{} folders", total)),
                 rows,
                 selected,
+                &mut ui_hits,
             );
         }
         AppState::InputQuery => {
@@ -1557,7 +1805,10 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 .split(body);
             let info = Paragraph::new(Line::from(vec![
                 Span::styled(format!(" {} ", frame), Style::default().fg(ACCENT)),
-                Span::styled("asking yt-dlp what is behind this link…", Style::default().fg(TEXT)),
+                Span::styled(
+                    "asking yt-dlp what is behind this link…",
+                    Style::default().fg(TEXT),
+                ),
             ]))
             .block(panel(" Metadata lookup ".to_string()));
             f.render_widget(info, parts[1]);
@@ -1604,6 +1855,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 Some(format!("{} items", total)),
                 rows,
                 selected,
+                &mut ui_hits,
             );
         }
         AppState::SelectFolderStructure => render_options(
@@ -1613,6 +1865,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             &app.folder_structures,
             &FOLDER_DESCRIPTIONS,
             app.folder_structure_index,
+            &mut ui_hits,
         ),
         AppState::InputCustomFolder => {
             let parts = Layout::default()
@@ -1628,10 +1881,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 "type a folder name",
             );
 
-            let preview = format!(
-                "{}/<title>.mp4",
-                app.custom_folder_input.trim()
-            );
+            let preview = format!("{}/<title>.mp4", app.custom_folder_input.trim());
             let note = Paragraph::new(Line::from(vec![
                 Span::styled(" path preview · ", Style::default().fg(ACCENT_SOFT)),
                 Span::styled(preview, Style::default().fg(MUTED)),
@@ -1647,6 +1897,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             &app.prefix_options,
             &PREFIX_DESCRIPTIONS,
             app.prefix_option_index,
+            &mut ui_hits,
         ),
         AppState::SelectExtrasOption => render_options(
             f,
@@ -1655,6 +1906,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             &app.extras_options,
             &EXTRAS_DESCRIPTIONS,
             app.extras_option_index,
+            &mut ui_hits,
         ),
         AppState::SelectFormat => render_options(
             f,
@@ -1663,6 +1915,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             &app.formats,
             &FORMAT_DESCRIPTIONS,
             app.format_index,
+            &mut ui_hits,
         ),
         AppState::SelectQuality => render_options(
             f,
@@ -1671,6 +1924,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             &app.qualities,
             &QUALITY_DESCRIPTIONS,
             app.quality_index,
+            &mut ui_hits,
         ),
         AppState::Downloading | AppState::Finished => {
             let parts = Layout::default()
@@ -1697,12 +1951,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             let overall_label = if total == 0 {
                 "no files queued".to_string()
             } else if failed > 0 {
-                format!(
-                    "{}/{} files · {} failed",
-                    handled.min(total),
-                    total,
-                    failed
-                )
+                format!("{}/{} files · {} failed", handled.min(total), total, failed)
             } else {
                 format!("{}/{} files", handled.min(total), total)
             };
@@ -1789,10 +2038,11 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 Some(format!("{} lines", count)),
                 log_rows,
                 None,
+                &mut ui_hits,
             );
         }
     }
 
-    render_footer(f, chunks[2], app.state);
+    render_footer(f, chunks[2], app.state, &mut ui_hits);
+    app.hit_areas = ui_hits.areas;
 }
-

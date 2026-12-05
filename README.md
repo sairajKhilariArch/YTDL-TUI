@@ -12,6 +12,7 @@ A terminal user interface (TUI) for downloading YouTube videos and playlists, bu
 - Subtitle and chapter embedding options
 - Video (MP4) and audio-only (MP3 with configurable bitrate) downloads
 - Themed, keyboard-first interface: a step bar, scrollable lists with item counters, option screens that explain each choice, and both a per-file and a batch progress bar with a live session log
+- **Mouse control**: click a row to highlight it and click it again to open or confirm, click the buttons at the bottom right, scroll lists and the log with the wheel, hover to see what is clickable, and right-click to go back
 - **Locates `yt-dlp` automatically** — next to the app, in the working folder, or on `PATH` — and downloads it on first run when it is missing
 - Clear error messages when a link cannot be read or a download fails, instead of an empty screen
 - Automatic retries: when YouTube rejects a download (the `HTTP Error 403` it now returns for the default client), the item is retried through other player clients and finally as a bare download, so one rejected request does not end the batch
