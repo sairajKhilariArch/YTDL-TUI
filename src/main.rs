@@ -32,6 +32,106 @@ fn runs(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn find_in_path(binary: &str) -> Option<PathBuf> {
+    let file = if cfg!(target_os = "windows") {
+        format!("{}.exe", binary)
+    } else {
+        binary.to_string()
+    };
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(&file))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// YouTube needs a JavaScript runtime to solve its player challenges; without
+/// one yt-dlp warns about missing formats. Deno is preferred, node and bun
+/// also work.
+fn js_runtime() -> Option<(&'static str, PathBuf)> {
+    ["deno", "node", "bun"]
+        .iter()
+        .find_map(|name| find_in_path(name).map(|path| (*name, path)))
+}
+
+/// Older yt-dlp builds reject `--js-runtimes`, which would fail the whole
+/// call, so the binary in use is asked first.
+fn ytdlp_supports_js_runtimes() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let binary = YTDLP_PATH
+            .get()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("yt-dlp"));
+        Command::new(binary)
+            .arg("--help")
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).contains("--js-runtimes"))
+            .unwrap_or(false)
+    })
+}
+
+/// How the user asked yt-dlp to authenticate, if at all: a browser profile
+/// (`YTDL_COOKIES_FROM_BROWSER=firefox`) or an exported cookies file
+/// (`YTDL_COOKIES=/path/cookies.txt`). Both are what gets past YouTube's
+/// "confirm you're not a bot" page.
+fn cookie_args() -> Option<(&'static str, String)> {
+    if let Ok(value) = std::env::var("YTDL_COOKIES_FROM_BROWSER") {
+        let value = value.trim().to_string();
+        if !value.is_empty() {
+            return Some(("--cookies-from-browser", value));
+        }
+    }
+    if let Ok(value) = std::env::var("YTDL_COOKIES") {
+        let value = value.trim().to_string();
+        if !value.is_empty() && Path::new(&value).is_file() {
+            return Some(("--cookies", value));
+        }
+    }
+    None
+}
+
+/// Flags added to every yt-dlp call so metadata lookups and downloads behave
+/// the same way.
+fn yt_dlp_extras() -> &'static Vec<String> {
+    static EXTRAS: OnceLock<Vec<String>> = OnceLock::new();
+    EXTRAS.get_or_init(|| {
+        let mut args: Vec<String> = Vec::new();
+        if ytdlp_supports_js_runtimes() {
+            if let Some((name, path)) = js_runtime() {
+                args.push("--js-runtimes".to_string());
+                args.push(format!("{}:{}", name, path.display()));
+            }
+        }
+        if let Some((flag, value)) = cookie_args() {
+            args.push(flag.to_string());
+            args.push(value);
+        }
+        args
+    })
+}
+
+/// One line per extra, for the startup output and the session log.
+fn yt_dlp_notes() -> Vec<String> {
+    let mut notes = Vec::new();
+    notes.push(match (js_runtime(), ytdlp_supports_js_runtimes()) {
+        (Some((name, path)), true) => format!("JS runtime: {} ({})", name, path.display()),
+        (Some(_), false) => "JS runtime: found, but this yt-dlp build cannot use it".to_string(),
+        (None, _) => {
+            "JS runtime: none found - install deno (YouTube then offers fewer formats)".to_string()
+        }
+    });
+    if let Some((flag, value)) = cookie_args() {
+        let kind = if flag == "--cookies" {
+            "file"
+        } else {
+            "browser"
+        };
+        notes.push(format!("Cookies: {} {}", kind, value));
+    }
+    notes
+}
+
 /// Where the app keeps its own copy of yt-dlp.
 fn managed_ytdlp_path() -> PathBuf {
     executable_dir()
@@ -398,6 +498,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ytdlp_path = ensure_ytdlp_exists();
     println!("Using yt-dlp: {}", ytdlp_path.display());
     let _ = YTDLP_PATH.set(ytdlp_path);
+    for note in yt_dlp_notes() {
+        println!("{}", note);
+    }
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
@@ -786,6 +889,7 @@ fn start_fetch_metadata_thread(app: &mut App) {
                 .arg("-j")
                 .arg("--flat-playlist")
                 .arg("--no-warnings")
+                .args(yt_dlp_extras())
                 .arg(&target)
                 .output();
 
@@ -974,6 +1078,7 @@ fn download_item(
         // Each item is downloaded individually, so a video that also belongs to
         // a playlist must not drag the whole playlist in.
         cmd.args(["--no-playlist", "--ignore-errors", "--no-overwrites"]);
+        cmd.args(yt_dlp_extras());
         cmd.args([
             "--retries",
             "10",
@@ -1129,6 +1234,7 @@ fn start_batch_download_thread(app: &mut App) {
         if let Ok(mut guard) = logs.lock() {
             guard.push(format!("Saving to: {}", target_dir.display()));
             guard.push(format!("Using yt-dlp: {}", ytdlp_bin.display()));
+            guard.extend(yt_dlp_notes());
         }
 
         for (index, video) in selected_videos.into_iter().enumerate() {
@@ -1228,7 +1334,14 @@ fn start_batch_download_thread(app: &mut App) {
                             reason
                         ),
                     );
-                    log_line(&logs, "Hint: run `yt-dlp -U` if this keeps happening.");
+                    if reason.contains("Sign in to confirm") || reason.contains("429") {
+                        log_line(
+                            &logs,
+                            "Hint: YouTube is rate limiting this IP or wants a sign-in. Wait a few minutes, or set YTDL_COOKIES_FROM_BROWSER=firefox (or YTDL_COOKIES=/path/cookies.txt) and run again.",
+                        );
+                    } else {
+                        log_line(&logs, "Hint: run `yt-dlp -U` if this keeps happening.");
+                    }
                 }
             }
         }

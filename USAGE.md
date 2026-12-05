@@ -208,6 +208,24 @@ Check the console panel: `yt-dlp` writes the real error there. The usual ones ar
 
 YouTube periodically rejects the default player client, and the download stops part-way through. YTDL-TUI already handles this: a failed item is retried twice — first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download with no thumbnail, subtitle or chapter embedding. Watch the log for `retry 1 of 2` / `retry 2 of 2` and the final `Done:` or `Failed:` line.
 
+### "Sign in to confirm you're not a bot" / "HTTP Error 429: Too Many Requests"
+
+This one comes from YouTube, not from a broken install: the IP address is being rate limited, so YouTube answers with its bot check instead of the video. No setting in the TUI can get around it on its own. Two things do help:
+
+1. **Wait.** A `429` usually clears within minutes to an hour; videos that downloaded earlier will download again.
+2. **Use the cookies from your browser**, where you are already signed in to YouTube:
+
+```bash
+YTDL_COOKIES_FROM_BROWSER=chrome ./target/release/YTDL-TUI   # or firefox, brave, edge
+YTDL_COOKIES=/path/to/cookies.txt ./target/release/YTDL-TUI  # an exported cookies file
+```
+
+The app passes that straight to `yt-dlp` as `--cookies-from-browser` or `--cookies`, for the metadata lookup and for the download. With neither variable set, no cookies are read and your browser profile is never touched; the choice appears in the session log as `Cookies: browser chrome`.
+
+### "No supported JavaScript runtime could be found"
+
+Newer `yt-dlp` builds need a JavaScript runtime to solve YouTube's player challenges. Without one, some formats are missing and downloads can fail. YTDL-TUI looks for `deno`, `node` or `bun` on your `PATH` and passes the first one it finds to `yt-dlp`; the startup output shows it as `JS runtime: deno (/usr/bin/deno)`. Install [Deno](https://deno.com) if that line says none was found.
+
 If every attempt still fails, the local `yt-dlp` is almost certainly too old — run `yt-dlp -U` (or reinstall the latest release binary) and try again.
 
 ### MP3 or subtitle/chapter embedding fails
