@@ -32,35 +32,28 @@ fn runs(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Find `yt-dlp` next to the current folder, next to the app binary, or on the
-/// PATH. Downloads it next to the app binary when it cannot be found at all.
-fn ensure_ytdlp_exists() -> PathBuf {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join(ytdlp_binary_name()));
-    }
-    if let Some(dir) = executable_dir() {
-        candidates.push(dir.join(ytdlp_binary_name()));
-    }
-
-    for candidate in candidates {
-        if candidate.is_file() && runs(&candidate) {
-            return fs::canonicalize(&candidate).unwrap_or(candidate);
-        }
-    }
-
-    if is_in_path("yt-dlp") {
-        return PathBuf::from("yt-dlp");
-    }
-
-    println!("'yt-dlp' binary not found. Downloading automatically...");
-
-    let install_path = executable_dir()
+/// Where the app keeps its own copy of yt-dlp.
+fn managed_ytdlp_path() -> PathBuf {
+    executable_dir()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(ytdlp_binary_name());
+        .join(ytdlp_binary_name())
+}
 
-    let download_url = if cfg!(target_os = "windows") {
+fn is_recent(path: &Path, max_age: Duration) -> bool {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .map(|age| age < max_age)
+        .unwrap_or(false)
+}
+
+/// Fetch the latest release next to the app. Returns the path only when the
+/// downloaded file actually runs, so a blocked or broken download never
+/// replaces a working copy.
+fn download_ytdlp(install_path: &Path) -> Option<PathBuf> {
+    let url = if cfg!(target_os = "windows") {
         "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
     } else if cfg!(target_os = "macos") {
         "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
@@ -68,60 +61,57 @@ fn ensure_ytdlp_exists() -> PathBuf {
         "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
     };
 
-    match ureq::get(download_url).call() {
-        Ok(response) => {
-            let mut bytes = Vec::new();
-            match response.into_reader().read_to_end(&mut bytes) {
-                Ok(_) if !bytes.is_empty() && !bytes.starts_with(b"<") => {
-                    match File::create(&install_path) {
-                        Ok(mut file) => {
-                            if let Err(e) = file.write_all(&bytes) {
-                                eprintln!(
-                                    "Failed to write yt-dlp to {}: {}",
-                                    install_path.display(),
-                                    e
-                                );
-                                return PathBuf::from("yt-dlp");
-                            }
-
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                let _ = fs::set_permissions(
-                                    &install_path,
-                                    fs::Permissions::from_mode(0o755),
-                                );
-                            }
-
-                            if runs(&install_path) {
-                                println!("yt-dlp downloaded to {}", install_path.display());
-                                return install_path;
-                            }
-
-                            eprintln!(
-                                "Downloaded yt-dlp to {} but it could not be executed.",
-                                install_path.display()
-                            );
-                        }
-                        Err(e) => eprintln!(
-                            "Could not create {}: {}",
-                            install_path.display(),
-                            e
-                        ),
-                    }
-                }
-                Ok(_) => eprintln!(
-                    "The file served by {} is not a valid yt-dlp binary.",
-                    download_url
-                ),
-                Err(e) => eprintln!("Failed to read the yt-dlp download: {}", e),
-            }
-        }
-        Err(e) => {
-            eprintln!("Failed to download yt-dlp automatically: {}", e);
-        }
+    let mut bytes = Vec::new();
+    let response = ureq::get(url).call().ok()?;
+    response.into_reader().read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.starts_with(b"<") {
+        return None;
     }
 
+    if let Some(parent) = install_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    File::create(install_path).ok()?.write_all(&bytes).ok()?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(install_path, fs::Permissions::from_mode(0o755));
+    }
+
+    runs(install_path).then(|| install_path.to_path_buf())
+}
+
+/// YouTube changes often and an outdated yt-dlp fails with HTTP 403, so the app
+/// runs its own copy and refreshes it once a day. A system copy on PATH is only
+/// used when that copy cannot be obtained.
+fn ensure_ytdlp_exists() -> PathBuf {
+    const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+    let managed = managed_ytdlp_path();
+    let usable = managed.is_file() && runs(&managed);
+
+    if usable && is_recent(&managed, MAX_AGE) {
+        return managed;
+    }
+
+    if let Some(fresh) = download_ytdlp(&managed) {
+        return fresh;
+    }
+
+    if usable {
+        eprintln!("Could not refresh yt-dlp, using the existing copy.");
+        return managed;
+    }
+
+    if is_in_path("yt-dlp") {
+        eprintln!(
+            "Could not download yt-dlp, using the copy on PATH (it may be outdated)."
+        );
+        return PathBuf::from("yt-dlp");
+    }
+
+    eprintln!("yt-dlp is missing and could not be downloaded. Install it and restart.");
     PathBuf::from("yt-dlp")
 }
 
@@ -176,7 +166,7 @@ use serde::Deserialize;
 use std::{
     fs,
     io::{self, BufRead, BufReader},
-    process::{Command, Stdio},
+    process::{ChildStderr, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -371,6 +361,7 @@ impl App {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ytdlp_path = ensure_ytdlp_exists();
+    println!("Using yt-dlp: {}", ytdlp_path.display());
     let _ = YTDLP_PATH.set(ytdlp_path);
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -753,6 +744,185 @@ fn start_fetch_metadata_thread(app: &mut App) {
     });
 }
 
+fn log_line(logs: &Arc<Mutex<Vec<String>>>, line: impl Into<String>) {
+    if let Ok(mut guard) = logs.lock() {
+        guard.push(line.into());
+    }
+}
+
+fn bump_stat(stats: &Arc<Mutex<DownloadStats>>, succeeded: bool) {
+    if let Ok(mut stats) = stats.lock() {
+        if succeeded {
+            stats.done += 1;
+        } else {
+            stats.failed += 1;
+        }
+    }
+}
+
+/// Settings shared by every item in one batch.
+struct DownloadSettings<'a> {
+    ytdlp: &'a Path,
+    target_dir: &'a Path,
+    format: &'a str,
+    bitrate: &'a str,
+    is_mp3: bool,
+    extras: usize,
+}
+
+/// Forwards yt-dlp output to the log and returns the files it reports as written.
+fn read_stdout(stream: ChildStdout, logs: &Arc<Mutex<Vec<String>>>) -> Vec<PathBuf> {
+    let mut written = Vec::new();
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        match line.strip_prefix("FILE::") {
+            Some(path) => {
+                let path = PathBuf::from(path.trim());
+                log_line(logs, format!("written: {}", path.display()));
+                written.push(path);
+            }
+            None => log_line(logs, line),
+        }
+    }
+    written
+}
+
+/// yt-dlp reports progress and warnings on stderr too, so only ERROR lines are
+/// errors. Returns the last one: the reason this attempt produced nothing.
+fn read_stderr(stream: ChildStderr, logs: &Arc<Mutex<Vec<String>>>) -> Option<String> {
+    let mut last_error = None;
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains("ERROR:") {
+            log_line(logs, format!("ERR: {}", line));
+            last_error = Some(line.to_string());
+        } else if line.contains("WARNING:") {
+            log_line(logs, format!("WARN: {}", line));
+        } else {
+            log_line(logs, line);
+        }
+    }
+    last_error
+}
+
+/// Downloads one item, escalating when YouTube rejects a request: the chosen
+/// settings, then other YouTube clients, then a bare download without
+/// post-processing. Returns the written file (or `None` when nothing needed to
+/// be written) and the error of the final attempt on failure.
+fn download_item(
+    settings: &DownloadSettings,
+    template: &str,
+    url: &str,
+    logs: &Arc<Mutex<Vec<String>>>,
+) -> Result<Option<PathBuf>, String> {
+    let mut last_error = String::new();
+
+    for attempt in 0..3u8 {
+        if attempt > 0 {
+            log_line(
+                logs,
+                format!("  retry {}/2 - previous attempt: {}", attempt, last_error),
+            );
+        }
+
+        let format = if attempt == 2 {
+            if settings.is_mp3 { "ba/b" } else { "bv*+ba/b" }
+        } else {
+            settings.format
+        };
+
+        let mut cmd = Command::new(settings.ytdlp);
+        cmd.arg("-P").arg(settings.target_dir);
+        cmd.args(["-f", format]);
+        // Each item is downloaded individually, so a video that also belongs to
+        // a playlist must not drag the whole playlist in.
+        cmd.args(["--no-playlist", "--ignore-errors", "--no-overwrites"]);
+        cmd.args(["--retries", "10", "--fragment-retries", "10", "--retry-sleep", "1"]);
+
+        if attempt > 0 {
+            // The default client answers 403 for many videos; these keep serving
+            // the same media.
+            cmd.args([
+                "--extractor-args",
+                "youtube:player_client=android_vr,tv,web_safari",
+            ]);
+        }
+
+        if attempt < 2 {
+            cmd.args([
+                "--embed-thumbnail",
+                "--add-metadata",
+                "--convert-thumbnails",
+                "jpg",
+            ]);
+            if settings.extras == 1 || settings.extras == 3 {
+                cmd.args(["--write-auto-subs", "--embed-subs", "--sub-langs", "en.*"]);
+            }
+            if settings.extras == 2 || settings.extras == 3 {
+                cmd.arg("--embed-chapters");
+            }
+        }
+
+        if settings.is_mp3 {
+            cmd.args([
+                "-x",
+                "--audio-format",
+                "mp3",
+                "--audio-quality",
+                settings.bitrate,
+            ]);
+        } else {
+            cmd.args(["--merge-output-format", "mp4"]);
+        }
+
+        cmd.arg("-o")
+            .arg(template)
+            .args(["--print", "after_move:FILE::%(filepath)s"])
+            .args(["--newline", "--progress"])
+            .arg(url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => return Err(format!("could not start yt-dlp: {}", e)),
+        };
+
+        let stdout_logs = Arc::clone(logs);
+        let stderr_logs = Arc::clone(logs);
+        let stdout_thread = child
+            .stdout
+            .take()
+            .map(|out| thread::spawn(move || read_stdout(out, &stdout_logs)));
+        let stderr_thread = child
+            .stderr
+            .take()
+            .map(|err| thread::spawn(move || read_stderr(err, &stderr_logs)));
+
+        let finished_cleanly = child.wait().map(|status| status.success()).unwrap_or(false);
+
+        let written = stdout_thread
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let error = stderr_thread
+            .and_then(|handle| handle.join().ok())
+            .flatten();
+
+        if let Some(path) = written.into_iter().find(|path| path.is_file()) {
+            return Ok(Some(path));
+        }
+        if finished_cleanly {
+            return Ok(None);
+        }
+
+        last_error = error.unwrap_or_else(|| "no file was produced".to_string());
+    }
+
+    Err(last_error)
+}
+
 fn start_batch_download_thread(app: &mut App) {
     app.download_active.store(true, Ordering::Relaxed);
     app.log_scroll = 0;
@@ -820,17 +990,24 @@ fn start_batch_download_thread(app: &mut App) {
         }
 
         for (index, video) in selected_videos.into_iter().enumerate() {
-            let (format_flag, output_ext) = if is_mp3 {
-                ("bestaudio/best".to_string(), "mp3")
+            let format_flag = if is_mp3 {
+                "bestaudio/best".to_string()
             } else {
-                let res_filter = match quality_choice {
+                match quality_choice {
                     1 => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
                     2 => "bestvideo[height<=720]+bestaudio/best[height<=720]",
                     3 => "bestvideo[height<=480]+bestaudio/best[height<=480]",
                     4 => "bestvideo[height<=360]+bestaudio/best[height<=360]",
                     _ => "bestvideo+bestaudio/best",
-                };
-                (res_filter.to_string(), "mp4")
+                }
+                .to_string()
+            };
+            let bitrate = match quality_choice {
+                1 => "320K",
+                2 => "256K",
+                3 => "192K",
+                4 => "128K",
+                _ => "0",
             };
 
             // Flat playlist entries carry no usable index, so the batch order is
@@ -847,245 +1024,72 @@ fn start_batch_download_thread(app: &mut App) {
                 2 => "%(uploader)s/".to_string(),
                 3 => "%(upload_date>%Y)s/".to_string(),
                 4 => {
-                    if !custom_folder_name.is_empty() {
-                        format!("{}/", custom_folder_name)
-                    } else {
+                    if custom_folder_name.is_empty() {
                         String::new()
+                    } else {
+                        format!("{}/", custom_folder_name)
                     }
                 }
                 _ => String::new(),
             };
 
-            let template = format!("{}{}%(title)s.{}", folder_prefix, file_prefix, output_ext);
+            let template = format!(
+                "{}{}%(title)s.{}",
+                folder_prefix,
+                file_prefix,
+                if is_mp3 { "mp3" } else { "mp4" }
+            );
 
-            if let Ok(mut guard) = logs.lock() {
-                guard.push(format!(
-                    "[{}/{}] Fetching: {}",
-                    index + 1,
-                    total,
-                    video.title
-                ));
-            }
+            log_line(
+                &logs,
+                format!("[{}/{}] Fetching: {}", index + 1, total, video.title),
+            );
 
-            // Three attempts: the chosen settings; the same through other YouTube
-            // clients (the default one now answers 403 for many videos); and a bare
-            // download with no post-processing at all.
-            let mut saved: Vec<PathBuf> = Vec::new();
-            let mut last_error = String::new();
-            let mut succeeded = false;
+            let settings = DownloadSettings {
+                ytdlp: &ytdlp_bin,
+                target_dir: &target_dir,
+                format: &format_flag,
+                bitrate,
+                is_mp3,
+                extras: extras_choice,
+            };
 
-            for attempt in 0..3u8 {
-                if attempt > 0 {
-                    if let Ok(mut guard) = logs.lock() {
-                        guard.push(format!(
-                            "[{}/{}] retry {} of 2 with different settings ({})",
+            match download_item(&settings, &template, &video.url, &logs) {
+                Ok(Some(path)) => {
+                    bump_stat(&stats, true);
+                    log_line(
+                        &logs,
+                        format!("[{}/{}] Done: {}", index + 1, total, path.display()),
+                    );
+                }
+                Ok(None) => {
+                    bump_stat(&stats, true);
+                    log_line(
+                        &logs,
+                        format!(
+                            "[{}/{}] Done: {} (already present)",
                             index + 1,
                             total,
-                            attempt,
-                            if last_error.is_empty() {
-                                "download failed".to_string()
-                            } else {
-                                last_error.clone()
-                            }
-                        ));
-                    }
-                }
-
-                let mut cmd = Command::new(&ytdlp_bin);
-                cmd.arg("-P").arg(&target_dir);
-
-                let attempt_format = if attempt == 2 {
-                    if is_mp3 { "ba/b" } else { "bv*+ba/b" }
-                } else {
-                    format_flag.as_str()
-                };
-                cmd.arg("-f").arg(attempt_format);
-
-                // Each item is downloaded individually, so a video that also belongs
-                // to a playlist must not drag the whole playlist in.
-                cmd.arg("--no-playlist");
-                cmd.arg("--ignore-errors");
-                cmd.arg("--no-overwrites");
-                cmd.arg("--retries").arg("10");
-                cmd.arg("--fragment-retries").arg("10");
-                cmd.arg("--retry-sleep").arg("1");
-
-                if attempt > 0 {
-                    cmd.arg("--extractor-args")
-                        .arg("youtube:player_client=android_vr,tv,web_safari");
-                }
-
-                if attempt < 2 {
-                    cmd.arg("--embed-thumbnail");
-                    cmd.arg("--add-metadata");
-                    cmd.arg("--convert-thumbnails").arg("jpg");
-
-                    if extras_choice == 1 || extras_choice == 3 {
-                        cmd.arg("--write-auto-subs")
-                            .arg("--embed-subs")
-                            .arg("--sub-langs")
-                            .arg("en.*");
-                    }
-                    if extras_choice == 2 || extras_choice == 3 {
-                        cmd.arg("--embed-chapters");
-                    }
-                }
-
-                if is_mp3 {
-                    let bitrate = match quality_choice {
-                        1 => "320K",
-                        2 => "256K",
-                        3 => "192K",
-                        4 => "128K",
-                        _ => "0",
-                    };
-                    cmd.arg("-x")
-                        .arg("--audio-format")
-                        .arg("mp3")
-                        .arg("--audio-quality")
-                        .arg(bitrate);
-                } else {
-                    cmd.arg("--merge-output-format").arg("mp4");
-                }
-
-                cmd.arg("-o")
-                    .arg(&template)
-                    .arg("--print")
-                    .arg("after_move:FILE::%(filepath)s")
-                    .arg("--newline")
-                    .arg("--progress")
-                    .arg(&video.url)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-
-                let mut child = match cmd.spawn() {
-                    Ok(child) => child,
-                    Err(e) => {
-                        last_error = format!("could not start yt-dlp: {}", e);
-                        if let Ok(mut guard) = logs.lock() {
-                            guard.push(format!(
-                                "ERR: Could not start yt-dlp at {}: {}",
-                                ytdlp_bin.display(),
-                                e
-                            ));
-                        }
-                        break;
-                    }
-                };
-
-                let produced: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-
-                if let Some(stdout) = child.stdout.take() {
-                    let logs_clone = Arc::clone(&logs);
-                    let produced_clone = Arc::clone(&produced);
-                    thread::spawn(move || {
-                        let reader = BufReader::new(stdout);
-                        for line in reader.lines().map_while(Result::ok) {
-                            if let Some(path) = line.strip_prefix("FILE::") {
-                                let path = path.trim().to_string();
-                                if let Ok(mut guard) = produced_clone.lock() {
-                                    guard.push(path.clone());
-                                }
-                                if let Ok(mut guard) = logs_clone.lock() {
-                                    guard.push(format!("written: {}", path));
-                                }
-                                continue;
-                            }
-                            if let Ok(mut guard) = logs_clone.lock() {
-                                guard.push(line);
-                            }
-                        }
-                    });
-                }
-
-                if let Some(stderr) = child.stderr.take() {
-                    let logs_clone = Arc::clone(&logs);
-                    thread::spawn(move || {
-                        let reader = BufReader::new(stderr);
-                        for line in reader.lines().map_while(Result::ok) {
-                            let trimmed = line.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            // yt-dlp writes progress and warnings to stderr too, so
-                            // only real failures are tagged as errors.
-                            let tagged = if trimmed.contains("ERROR:") {
-                                format!("ERR: {}", trimmed)
-                            } else if trimmed.contains("WARNING:") {
-                                format!("WARN: {}", trimmed)
-                            } else {
-                                trimmed.to_string()
-                            };
-                            if let Ok(mut guard) = logs_clone.lock() {
-                                guard.push(tagged);
-                            }
-                        }
-                    });
-                }
-
-                let ok_status = child
-                    .wait()
-                    .map(|status| status.success())
-                    .unwrap_or(false);
-
-                let files: Vec<String> = produced
-                    .lock()
-                    .map(|items| items.clone())
-                    .unwrap_or_default();
-                for file in &files {
-                    let path = PathBuf::from(file);
-                    if path.is_file() {
-                        saved.push(path);
-                    }
-                }
-
-                if let Ok(guard) = logs.lock() {
-                    if let Some(line) = guard.iter().rev().find(|l| l.starts_with("ERR: ")) {
-                        last_error = line.trim_start_matches("ERR: ").to_string();
-                    }
-                }
-
-                if !saved.is_empty() || ok_status {
-                    succeeded = true;
-                    break;
-                }
-            }
-
-            if let Ok(mut s) = stats.lock() {
-                if succeeded {
-                    s.done += 1;
-                } else {
-                    s.failed += 1;
-                }
-            }
-
-            if let Ok(mut guard) = logs.lock() {
-                if succeeded {
-                    let detail = saved
-                        .first()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| video.title.clone());
-                    guard.push(format!("[{}/{}] Done: {}", index + 1, total, detail));
-                } else {
-                    guard.push(format!(
-                        "[{}/{}] Failed: {} ({})",
-                        index + 1,
-                        total,
-                        video.title,
-                        if last_error.is_empty() {
-                            "no file was produced".to_string()
-                        } else {
-                            last_error.clone()
-                        }
-                    ));
-                    guard.push(
-                        "Hint: an outdated yt-dlp is the usual cause - run `yt-dlp -U`."
-                            .to_string(),
+                            video.title
+                        ),
                     );
+                }
+                Err(reason) => {
+                    bump_stat(&stats, false);
+                    log_line(
+                        &logs,
+                        format!(
+                            "[{}/{}] Failed: {} ({})",
+                            index + 1,
+                            total,
+                            video.title,
+                            reason
+                        ),
+                    );
+                    log_line(&logs, "Hint: run `yt-dlp -U` if this keeps happening.");
                 }
             }
         }
-
         download_active.store(false, Ordering::Relaxed);
     });
 }

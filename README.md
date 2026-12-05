@@ -19,7 +19,7 @@ A terminal user interface (TUI) for downloading YouTube videos and playlists, bu
 ## Requirements
 
 - **FFmpeg** on your `PATH` (required for merging video/audio, thumbnail embedding, MP3 conversion, subtitles and chapters)
-- **yt-dlp** — handled for you: the app looks for it and downloads it if needed. You can also install it yourself.
+- **yt-dlp** — handled for you: the app keeps its own copy next to the executable and refreshes it once a day, because YouTube rejects downloads from outdated builds (`HTTP 403`). A copy on your `PATH` is only used when the app cannot fetch one.
 - Python 3 is only needed if you use the script build of `yt-dlp` that the app downloads on Linux/macOS.
 
 Detailed setup, step-by-step usage and troubleshooting: **[How to Use & Prerequisites](USAGE.md)**.
@@ -49,7 +49,7 @@ One-time setup: enable **Settings → Pages → Source: GitHub Actions** in the 
 | Symptom | Fix |
 | --- | --- |
 | Videos never appear after Enter | Read the red status line on the input screen; it shows the exact `yt-dlp` error. Usually a wrong/private link, an outdated `yt-dlp`, or a missing network connection. |
-| "Could not start yt-dlp" | The binary is missing or not executable. Place `yt-dlp` next to the app, install it on your `PATH`, or delete the bundled copy so the app downloads a fresh one. |
+| "Could not start yt-dlp" | The app's own copy is missing or not executable. Let it download one at startup, or install `yt-dlp` on your `PATH` and it will fall back to that. |
 | Downloads fail at merging / MP3 conversion | Install FFmpeg and make sure `ffmpeg -version` works. |
 | 403 / "Sign in to confirm you're not a bot" | YTDL-TUI already retries the item through other YouTube clients. If it still fails, update `yt-dlp` (`yt-dlp -U`) — YouTube changes often, and an outdated binary is the usual cause. |
 

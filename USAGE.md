@@ -32,16 +32,17 @@ Verify the install:
 ffmpeg -version
 ```
 
-### 1.2 yt-dlp (located automatically)
+### 1.2 yt-dlp (managed for you)
 
-You do **not** have to install `yt-dlp` manually, but the app does need to find it. On startup YTDL-TUI looks in this order:
+You do **not** have to install `yt-dlp`, and you should not have to keep one updated. On every start YTDL-TUI uses its own copy, `yt-dlp` (`yt-dlp.exe` on Windows) next to the `YTDL-TUI` executable:
 
-1. `yt-dlp` (`yt-dlp.exe` on Windows) in the folder you launched it from
-2. `yt-dlp` next to the YTDL-TUI executable
-3. `yt-dlp` on your `PATH`
-4. If none of those exist, it downloads the latest release automatically next to the executable, makes it executable, and verifies it runs.
+1. If that copy is missing, un-runnable, or more than a day old, the app downloads the latest release over it, marks it executable and verifies it runs.
+2. If the download fails (offline, blocked network), the existing copy is used.
+3. Only when the app has no usable copy at all does it fall back to `yt-dlp` on your `PATH`.
 
-The resolved path is shown in the console during a download (`Using yt-dlp: …`), so you can confirm which one is being used.
+The app never modifies a system-installed `yt-dlp`. The exact binary in use is printed at startup (`Using yt-dlp: …`) and again in the download log.
+
+Why it matters: YouTube regularly rejects downloads from outdated `yt-dlp` builds with `HTTP Error 403: Forbidden`. Running an apt/distro build that is a few months old is the most common reason a download starts and then fails.
 
 Manual install (optional, recommended for long-term use):
 
@@ -180,11 +181,11 @@ The input screen now shows the exact reason in red instead of an empty list. Com
 
 ### "Could not start yt-dlp"
 
-The app found no runnable `yt-dlp`:
+The app had no runnable `yt-dlp` and its own download failed:
 
-1. Check `yt-dlp --version` in a terminal.
-2. If it fails, install it on your `PATH` (see 1.2), or place the `yt-dlp` binary next to the YTDL-TUI executable.
-3. Delete a broken copy next to the app so the automatic download runs again on the next start.
+1. Check your network, then restart YTDL-TUI — it downloads the latest release next to the executable on start.
+2. If the automatic download stays blocked, install `yt-dlp` on your `PATH` (see 1.2); the app uses that as a fallback.
+3. Delete a broken copy next to the app so it is downloaded again on the next start.
 
 ### Downloads finish instantly with no files
 
