@@ -340,6 +340,8 @@ enum Action {
     History,
     HistoryOpen,
     HistoryRetry,
+    HistoryRetryFailed,
+    HistoryFilter,
     HistoryRemove,
     Cancel,
     Retry,
@@ -416,6 +418,7 @@ struct App {
     history: Vec<history::Entry>,
     history_selected: usize,
     history_filter: String,
+    history_only: usize,
     history_return: AppState,
     history_note: String,
     recorded: Vec<(usize, queue::JobState)>,
@@ -500,6 +503,7 @@ impl App {
             history: history::load(),
             history_selected: 0,
             history_filter: String::new(),
+            history_only: 0,
             history_return: AppState::SelectDirectory,
             history_note: String::new(),
             recorded: Vec::new(),
@@ -664,6 +668,20 @@ fn run_app<B: ratatui::backend::Backend>(
                     && app.state == AppState::History
                 {
                     history_retry(app);
+                    continue;
+                }
+
+                if key.modifiers.contains(event::KeyModifiers::CONTROL)
+                    && key.code == KeyCode::Char('t')
+                    && app.state == AppState::History
+                {
+                    history_retry_failed(app);
+                    continue;
+                }
+
+                if key.code == KeyCode::Tab && app.state == AppState::History {
+                    app.history_only = (app.history_only + 1) % HISTORY_ONLY.len();
+                    app.history_selected = 0;
                     continue;
                 }
 
@@ -948,15 +966,51 @@ fn adjust_max(app: &mut App, more: bool) {
     queue::set_max_concurrent(&app.queue, next);
 }
 
-/// Indices into `app.history` that pass the current filter, in display order.
+/// What the history list is limited to: everything, downloads that produced a
+/// file, or the failed ones.
+const HISTORY_ONLY: [&str; 3] = ["all", "downloaded", "failed"];
+
+fn history_only_label(index: usize) -> &'static str {
+    HISTORY_ONLY.get(index).copied().unwrap_or("all")
+}
+
+/// Indices into `app.history` that pass the text and status filters, in
+/// display order.
 fn filtered_history(app: &App) -> Vec<usize> {
     let needle = app.history_filter.trim();
     app.history
         .iter()
         .enumerate()
         .filter(|(_, entry)| entry.matches(needle))
+        .filter(|(_, entry)| match app.history_only {
+            1 => entry.ok,
+            2 => !entry.ok,
+            _ => true,
+        })
         .map(|(index, _)| index)
         .collect()
+}
+
+fn spec_from_history(app: &App, entry: &history::Entry) -> queue::JobSpec {
+    queue::JobSpec {
+        title: entry.title.clone(),
+        url: entry.url.clone(),
+        dir: PathBuf::from(&entry.dir),
+        template: if entry.template.is_empty() {
+            "%(title)s.mp4".to_string()
+        } else {
+            entry.template.clone()
+        },
+        format: if entry.format.is_empty() {
+            "bestvideo+bestaudio/best".to_string()
+        } else {
+            entry.format.clone()
+        },
+        bitrate: entry.bitrate.clone(),
+        is_mp3: entry.is_mp3,
+        extras: entry.extras,
+        cookies: app.cookie_choice,
+    }
 }
 
 fn open_history(app: &mut App) {
@@ -987,27 +1041,33 @@ fn history_retry(app: &mut App) {
         return;
     };
     let entry = app.history[index].clone();
-    let spec = queue::JobSpec {
-        title: entry.title.clone(),
-        url: entry.url.clone(),
-        dir: PathBuf::from(&entry.dir),
-        template: if entry.template.is_empty() {
-            "%(title)s.mp4".to_string()
-        } else {
-            entry.template.clone()
-        },
-        format: if entry.format.is_empty() {
-            "bestvideo+bestaudio/best".to_string()
-        } else {
-            entry.format.clone()
-        },
-        bitrate: entry.bitrate.clone(),
-        is_mp3: entry.is_mp3,
-        extras: entry.extras,
-        cookies: app.cookie_choice,
-    };
+    let spec = spec_from_history(app, &entry);
     app.queue_selected = queue::enqueue(&app.queue, vec![spec]);
     app.history_note = format!("Queued {}", entry.title);
+    app.state = AppState::Queue;
+}
+
+/// Queues every failed download in the history at once.
+fn history_retry_failed(app: &mut App) {
+    let entries: Vec<history::Entry> = app
+        .history
+        .iter()
+        .filter(|entry| !entry.ok)
+        .cloned()
+        .collect();
+
+    if entries.is_empty() {
+        app.history_note = "No failed downloads in history".to_string();
+        return;
+    }
+
+    let count = entries.len();
+    let specs: Vec<queue::JobSpec> = entries
+        .iter()
+        .map(|entry| spec_from_history(app, entry))
+        .collect();
+    app.queue_selected = queue::enqueue(&app.queue, specs);
+    app.history_note = format!("Queued {} failed download(s)", count);
     app.state = AppState::Queue;
 }
 
@@ -1226,6 +1286,11 @@ fn run_action(app: &mut App, action: Action) {
         Action::History => open_history(app),
         Action::HistoryOpen => history_open_folder(app),
         Action::HistoryRetry => history_retry(app),
+        Action::HistoryRetryFailed => history_retry_failed(app),
+        Action::HistoryFilter => {
+            app.history_only = (app.history_only + 1) % HISTORY_ONLY.len();
+            app.history_selected = 0;
+        }
         Action::HistoryRemove => history_remove(app),
         Action::SelectAll => set_all_selected(app, true),
         Action::SelectNone => set_all_selected(app, false),
@@ -1765,6 +1830,8 @@ fn render_footer(
             ("↑↓", "select"),
             ("Enter", "open folder"),
             ("^R", "re-download"),
+            ("^T", "retry failed"),
+            ("Tab", "filter"),
             ("Del", "remove"),
             ("Esc", "close"),
         ],
@@ -1809,6 +1876,8 @@ fn render_footer(
         AppState::History => vec![
             ("open folder", Action::HistoryOpen),
             ("re-download", Action::HistoryRetry),
+            ("retry failed", Action::HistoryRetryFailed),
+            ("filter", Action::HistoryFilter),
             ("remove", Action::HistoryRemove),
             ("close", Action::Back),
         ],
@@ -2099,10 +2168,14 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 .constraints([Constraint::Length(3), Constraint::Min(4)])
                 .split(body);
 
+            let status = history_only_label(app.history_only);
             let title = if app.history_note.is_empty() {
-                " Search history ".to_string()
+                format!(" Search history · showing {} ", status)
             } else {
-                format!(" Search history · {} ", app.history_note)
+                format!(
+                    " Search history · {} · showing {} ",
+                    app.history_note, status
+                )
             };
             render_input_panel(
                 f,

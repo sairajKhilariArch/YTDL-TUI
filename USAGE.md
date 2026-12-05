@@ -195,10 +195,12 @@ Press `h` from any screen (or click the `history` chip) to see everything the qu
 | `↑` / `↓` | Move the cursor |
 | `Enter` | Open the record's download folder in your file manager |
 | `Ctrl+R` | Queue that download again, with the settings it used |
+| `Tab` | Cycle the list between `all`, `downloaded` and `failed` records |
+| `Ctrl+T` | Queue every failed download in the history again |
 | `Delete` | Remove the record; the downloaded file is **not** touched |
 | `Esc` | Close |
 
-The same actions are on the footer buttons (`open folder`, `re-download`, `remove`, `close`). If a recorded file has since been deleted, its row says `file no longer on disk` while the record stays, so you can re-download it.
+The same actions are on the footer buttons (`open folder`, `re-download`, `retry failed`, `filter`, `remove`, `close`). The panel title shows which records are being listed, for example `Search history · showing failed`. If a recorded file has since been deleted, its row says `file no longer on disk` while the record stays, so you can re-download it.
 
 History is stored in `~/.local/share/ytdl-tui/history.json` (`%APPDATA%\YTDL-TUI` on Windows, `$XDG_DATA_HOME` when set) and keeps the most recent 500 records. Deleting that file only clears the list.
 
