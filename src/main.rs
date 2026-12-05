@@ -858,54 +858,6 @@ fn start_batch_download_thread(app: &mut App) {
 
             let template = format!("{}{}%(title)s.{}", folder_prefix, file_prefix, output_ext);
 
-            let mut cmd = Command::new(&ytdlp_bin);
-            cmd.arg("-P").arg(&target_dir);
-            cmd.arg("-f").arg(&format_flag);
-            // Each item is downloaded individually, so a video that also belongs
-            // to a playlist must not drag the whole playlist in.
-            cmd.arg("--no-playlist");
-            cmd.arg("--ignore-errors");
-            cmd.arg("--no-overwrites");
-
-            cmd.arg("--embed-thumbnail");
-            cmd.arg("--add-metadata");
-            cmd.arg("--convert-thumbnails").arg("jpg");
-
-            if extras_choice == 1 || extras_choice == 3 {
-                cmd.arg("--write-auto-subs")
-                    .arg("--embed-subs")
-                    .arg("--sub-langs")
-                    .arg("en.*");
-            }
-            if extras_choice == 2 || extras_choice == 3 {
-                cmd.arg("--embed-chapters");
-            }
-
-            if is_mp3 {
-                let bitrate = match quality_choice {
-                    1 => "320K",
-                    2 => "256K",
-                    3 => "192K",
-                    4 => "128K",
-                    _ => "0",
-                };
-                cmd.arg("-x")
-                    .arg("--audio-format")
-                    .arg("mp3")
-                    .arg("--audio-quality")
-                    .arg(bitrate);
-            } else {
-                cmd.arg("--merge-output-format").arg("mp4");
-            }
-
-            cmd.arg("-o")
-                .arg(&template)
-                .arg("--newline")
-                .arg("--progress")
-                .arg(&video.url)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-
             if let Ok(mut guard) = logs.lock() {
                 guard.push(format!(
                     "[{}/{}] Fetching: {}",
@@ -915,66 +867,221 @@ fn start_batch_download_thread(app: &mut App) {
                 ));
             }
 
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    if let Some(stdout) = child.stdout.take() {
-                        let logs_clone = Arc::clone(&logs);
-                        thread::spawn(move || {
-                            let reader = BufReader::new(stdout);
-                            for line in reader.lines().map_while(Result::ok) {
-                                if let Ok(mut guard) = logs_clone.lock() {
-                                    guard.push(line);
-                                }
-                            }
-                        });
-                    }
+            // Three attempts: the chosen settings; the same through other YouTube
+            // clients (the default one now answers 403 for many videos); and a bare
+            // download with no post-processing at all.
+            let mut saved: Vec<PathBuf> = Vec::new();
+            let mut last_error = String::new();
+            let mut succeeded = false;
 
-                    if let Some(stderr) = child.stderr.take() {
-                        let logs_clone = Arc::clone(&logs);
-                        thread::spawn(move || {
-                            let reader = BufReader::new(stderr);
-                            for line in reader.lines().map_while(Result::ok) {
-                                if let Ok(mut guard) = logs_clone.lock() {
-                                    guard.push(format!("ERR: {}", line));
-                                }
-                            }
-                        });
-                    }
-
-                    let success = child.wait().map(|status| status.success()).unwrap_or(false);
-
-                    if let Ok(mut s) = stats.lock() {
-                        if success {
-                            s.done += 1;
-                        } else {
-                            s.failed += 1;
-                        }
-                    }
-
-                    if let Ok(mut guard) = logs.lock() {
-                        guard.push(if success {
-                            format!("[{}/{}] Finished: {}", index + 1, total, video.title)
-                        } else {
-                            format!(
-                                "[{}/{}] yt-dlp reported a failure for: {}",
-                                index + 1,
-                                total,
-                                video.title
-                            )
-                        });
-                    }
-                }
-                Err(e) => {
+            for attempt in 0..3u8 {
+                if attempt > 0 {
                     if let Ok(mut guard) = logs.lock() {
                         guard.push(format!(
-                            "ERR: Could not start yt-dlp at {}: {}",
-                            ytdlp_bin.display(),
-                            e
+                            "[{}/{}] retry {} of 2 with different settings ({})",
+                            index + 1,
+                            total,
+                            attempt,
+                            if last_error.is_empty() {
+                                "download failed".to_string()
+                            } else {
+                                last_error.clone()
+                            }
                         ));
                     }
-                    if let Ok(mut s) = stats.lock() {
-                        s.failed += 1;
+                }
+
+                let mut cmd = Command::new(&ytdlp_bin);
+                cmd.arg("-P").arg(&target_dir);
+
+                let attempt_format = if attempt == 2 {
+                    if is_mp3 { "ba/b" } else { "bv*+ba/b" }
+                } else {
+                    format_flag.as_str()
+                };
+                cmd.arg("-f").arg(attempt_format);
+
+                // Each item is downloaded individually, so a video that also belongs
+                // to a playlist must not drag the whole playlist in.
+                cmd.arg("--no-playlist");
+                cmd.arg("--ignore-errors");
+                cmd.arg("--no-overwrites");
+                cmd.arg("--retries").arg("10");
+                cmd.arg("--fragment-retries").arg("10");
+                cmd.arg("--retry-sleep").arg("1");
+
+                if attempt > 0 {
+                    cmd.arg("--extractor-args")
+                        .arg("youtube:player_client=android_vr,tv,web_safari");
+                }
+
+                if attempt < 2 {
+                    cmd.arg("--embed-thumbnail");
+                    cmd.arg("--add-metadata");
+                    cmd.arg("--convert-thumbnails").arg("jpg");
+
+                    if extras_choice == 1 || extras_choice == 3 {
+                        cmd.arg("--write-auto-subs")
+                            .arg("--embed-subs")
+                            .arg("--sub-langs")
+                            .arg("en.*");
                     }
+                    if extras_choice == 2 || extras_choice == 3 {
+                        cmd.arg("--embed-chapters");
+                    }
+                }
+
+                if is_mp3 {
+                    let bitrate = match quality_choice {
+                        1 => "320K",
+                        2 => "256K",
+                        3 => "192K",
+                        4 => "128K",
+                        _ => "0",
+                    };
+                    cmd.arg("-x")
+                        .arg("--audio-format")
+                        .arg("mp3")
+                        .arg("--audio-quality")
+                        .arg(bitrate);
+                } else {
+                    cmd.arg("--merge-output-format").arg("mp4");
+                }
+
+                cmd.arg("-o")
+                    .arg(&template)
+                    .arg("--print")
+                    .arg("after_move:FILE::%(filepath)s")
+                    .arg("--newline")
+                    .arg("--progress")
+                    .arg(&video.url)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+
+                let mut child = match cmd.spawn() {
+                    Ok(child) => child,
+                    Err(e) => {
+                        last_error = format!("could not start yt-dlp: {}", e);
+                        if let Ok(mut guard) = logs.lock() {
+                            guard.push(format!(
+                                "ERR: Could not start yt-dlp at {}: {}",
+                                ytdlp_bin.display(),
+                                e
+                            ));
+                        }
+                        break;
+                    }
+                };
+
+                let produced: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+                if let Some(stdout) = child.stdout.take() {
+                    let logs_clone = Arc::clone(&logs);
+                    let produced_clone = Arc::clone(&produced);
+                    thread::spawn(move || {
+                        let reader = BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            if let Some(path) = line.strip_prefix("FILE::") {
+                                let path = path.trim().to_string();
+                                if let Ok(mut guard) = produced_clone.lock() {
+                                    guard.push(path.clone());
+                                }
+                                if let Ok(mut guard) = logs_clone.lock() {
+                                    guard.push(format!("written: {}", path));
+                                }
+                                continue;
+                            }
+                            if let Ok(mut guard) = logs_clone.lock() {
+                                guard.push(line);
+                            }
+                        }
+                    });
+                }
+
+                if let Some(stderr) = child.stderr.take() {
+                    let logs_clone = Arc::clone(&logs);
+                    thread::spawn(move || {
+                        let reader = BufReader::new(stderr);
+                        for line in reader.lines().map_while(Result::ok) {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            // yt-dlp writes progress and warnings to stderr too, so
+                            // only real failures are tagged as errors.
+                            let tagged = if trimmed.contains("ERROR:") {
+                                format!("ERR: {}", trimmed)
+                            } else if trimmed.contains("WARNING:") {
+                                format!("WARN: {}", trimmed)
+                            } else {
+                                trimmed.to_string()
+                            };
+                            if let Ok(mut guard) = logs_clone.lock() {
+                                guard.push(tagged);
+                            }
+                        }
+                    });
+                }
+
+                let ok_status = child
+                    .wait()
+                    .map(|status| status.success())
+                    .unwrap_or(false);
+
+                let files: Vec<String> = produced
+                    .lock()
+                    .map(|items| items.clone())
+                    .unwrap_or_default();
+                for file in &files {
+                    let path = PathBuf::from(file);
+                    if path.is_file() {
+                        saved.push(path);
+                    }
+                }
+
+                if let Ok(guard) = logs.lock() {
+                    if let Some(line) = guard.iter().rev().find(|l| l.starts_with("ERR: ")) {
+                        last_error = line.trim_start_matches("ERR: ").to_string();
+                    }
+                }
+
+                if !saved.is_empty() || ok_status {
+                    succeeded = true;
+                    break;
+                }
+            }
+
+            if let Ok(mut s) = stats.lock() {
+                if succeeded {
+                    s.done += 1;
+                } else {
+                    s.failed += 1;
+                }
+            }
+
+            if let Ok(mut guard) = logs.lock() {
+                if succeeded {
+                    let detail = saved
+                        .first()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| video.title.clone());
+                    guard.push(format!("[{}/{}] Done: {}", index + 1, total, detail));
+                } else {
+                    guard.push(format!(
+                        "[{}/{}] Failed: {} ({})",
+                        index + 1,
+                        total,
+                        video.title,
+                        if last_error.is_empty() {
+                            "no file was produced".to_string()
+                        } else {
+                            last_error.clone()
+                        }
+                    ));
+                    guard.push(
+                        "Hint: an outdated yt-dlp is the usual cause - run `yt-dlp -U`."
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -990,6 +1097,7 @@ fn start_batch_download_thread(app: &mut App) {
 const ACCENT: Color = Color::Rgb(255, 96, 102);
 const ACCENT_SOFT: Color = Color::Rgb(255, 162, 166);
 const OK: Color = Color::Rgb(126, 226, 176);
+const WARN: Color = Color::Rgb(232, 199, 122);
 const MUTED: Color = Color::Rgb(128, 126, 138);
 const TEXT: Color = Color::Rgb(236, 234, 240);
 const CHIP_BG: Color = Color::Rgb(44, 31, 35);
@@ -1656,6 +1764,8 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 .map(|line| {
                     let style = if line.starts_with("ERR:") {
                         Style::default().fg(ACCENT)
+                    } else if line.starts_with("WARN:") {
+                        Style::default().fg(WARN)
                     } else if line.starts_with("[download]") {
                         Style::default().fg(MUTED)
                     } else if line.starts_with('[') {

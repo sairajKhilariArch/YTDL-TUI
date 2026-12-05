@@ -14,6 +14,7 @@ A terminal user interface (TUI) for downloading YouTube videos and playlists, bu
 - Themed, keyboard-first interface: a step bar, scrollable lists with item counters, option screens that explain each choice, and both a per-file and a batch progress bar with a live session log
 - **Locates `yt-dlp` automatically** — next to the app, in the working folder, or on `PATH` — and downloads it on first run when it is missing
 - Clear error messages when a link cannot be read or a download fails, instead of an empty screen
+- Automatic retries: when YouTube rejects a download (the `HTTP Error 403` it now returns for the default client), the item is retried through other player clients and finally as a bare download, so one rejected request does not end the batch
 
 ## Requirements
 
@@ -50,7 +51,7 @@ One-time setup: enable **Settings → Pages → Source: GitHub Actions** in the 
 | Videos never appear after Enter | Read the red status line on the input screen; it shows the exact `yt-dlp` error. Usually a wrong/private link, an outdated `yt-dlp`, or a missing network connection. |
 | "Could not start yt-dlp" | The binary is missing or not executable. Place `yt-dlp` next to the app, install it on your `PATH`, or delete the bundled copy so the app downloads a fresh one. |
 | Downloads fail at merging / MP3 conversion | Install FFmpeg and make sure `ffmpeg -version` works. |
-| 403 / "Sign in to confirm you're not a bot" | Update `yt-dlp` (`yt-dlp -U`) — YouTube changes often. |
+| 403 / "Sign in to confirm you're not a bot" | YTDL-TUI already retries the item through other YouTube clients. If it still fails, update `yt-dlp` (`yt-dlp -U`) — YouTube changes often, and an outdated binary is the usual cause. |
 
 ## Releases
 

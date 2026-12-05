@@ -190,9 +190,19 @@ The app found no runnable `yt-dlp`:
 
 Check the console panel: `yt-dlp` writes the real error there. The usual ones are a missing FFmpeg (`ffmpeg not found`), an unwritable destination folder, or a format that does not exist for that video (try `Best Available`).
 
+### "HTTP Error 403: Forbidden" while downloading
+
+YouTube periodically rejects the default player client, and the download stops part-way through. YTDL-TUI already handles this: a failed item is retried twice — first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download with no thumbnail, subtitle or chapter embedding. Watch the log for `retry 1 of 2` / `retry 2 of 2` and the final `Done:` or `Failed:` line.
+
+If every attempt still fails, the local `yt-dlp` is almost certainly too old — run `yt-dlp -U` (or reinstall the latest release binary) and try again.
+
 ### MP3 or subtitle/chapter embedding fails
 
 FFmpeg must be on `PATH` and must be a full build. Verify with `ffmpeg -version` and `ffmpeg -encoders | grep mp3`.
+
+### The log shows yellow WARN lines
+
+They are `yt-dlp` warnings (an outdated `yt-dlp`, no JavaScript runtime, a missing subtitle track). They do not stop the download; only `ERR:` lines are real failures.
 
 ### A video downloads its whole playlist
 
