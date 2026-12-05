@@ -81,7 +81,7 @@ For development, `cargo run` works the same way. Pre-built binaries are on the [
 
 ## 3. Step-by-step usage
 
-The TUI has nine steps, shown as tabs across the top. `Esc` goes back one step, `Ctrl+C` quits at any time.
+The TUI has nine steps, shown as tabs across the top. `Esc` goes back one step, `Ctrl+C` quits at any time. `c` opens the cookies picker from any screen that is not a text field (a `cookies: …` chip in the footer shows the current choice and opens it too).
 
 Everything is clickable with the mouse as well:
 
@@ -206,15 +206,14 @@ Check the console panel: `yt-dlp` writes the real error there. The usual ones ar
 
 ### "HTTP Error 403: Forbidden" while downloading
 
-YouTube periodically rejects the default player client, and the download stops part-way through. YTDL-TUI already handles this: a failed item is retried twice — first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download with no thumbnail, subtitle or chapter embedding. Watch the log for `retry 1 of 2` / `retry 2 of 2` and the final `Done:` or `Failed:` line.
+YouTube periodically rejects the default player client, and the download stops part-way through. YTDL-TUI already handles this: a failed item is retried up to three times — first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download with no thumbnail, subtitle or chapter embedding. A `429` or bot-check answer waits a few seconds before the next attempt, because those blocks are transient. Watch the log for `retry 1/3` … `retry 3/3` and the final `Done:` or `Failed:` line.
 
 ### "Sign in to confirm you're not a bot" / "HTTP Error 429: Too Many Requests"
 
 This one comes from YouTube, not from a broken install: the IP address is being rate limited, so YouTube answers with its bot check instead of the video. No setting in the TUI can get around it on its own. Two things do help:
 
 1. **Wait.** A `429` usually clears within minutes to an hour; videos that downloaded earlier will download again.
-2. **Use the cookies from your browser**, where you are already signed in to YouTube:
-
+2. **Use the cookies from your browser**, where you are already signed in to YouTube. The easiest way is inside the app: press `c` (or click the `cookies: none` chip in the footer) and pick that browser. The session log then shows `Cookies: browser chrome`, and the choice is used for both the metadata lookup and the download. Without the UI:
 ```bash
 YTDL_COOKIES_FROM_BROWSER=chrome ./target/release/YTDL-TUI   # or firefox, brave, edge
 YTDL_COOKIES=/path/to/cookies.txt ./target/release/YTDL-TUI  # an exported cookies file

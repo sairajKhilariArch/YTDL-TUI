@@ -71,11 +71,11 @@ fn ytdlp_supports_js_runtimes() -> bool {
     })
 }
 
-/// How the user asked yt-dlp to authenticate, if at all: a browser profile
-/// (`YTDL_COOKIES_FROM_BROWSER=firefox`) or an exported cookies file
-/// (`YTDL_COOKIES=/path/cookies.txt`). Both are what gets past YouTube's
-/// "confirm you're not a bot" page.
-fn cookie_args() -> Option<(&'static str, String)> {
+/// How the user asked yt-dlp to authenticate through the environment: a
+/// browser profile (`YTDL_COOKIES_FROM_BROWSER=firefox`) or an exported
+/// cookies file (`YTDL_COOKIES=/path/cookies.txt`). Only used when the in-app
+/// picker is left on "No cookies".
+fn cookie_env_args() -> Option<(&'static str, String)> {
     if let Ok(value) = std::env::var("YTDL_COOKIES_FROM_BROWSER") {
         let value = value.trim().to_string();
         if !value.is_empty() {
@@ -91,11 +91,11 @@ fn cookie_args() -> Option<(&'static str, String)> {
     None
 }
 
-/// Flags added to every yt-dlp call so metadata lookups and downloads behave
-/// the same way.
-fn yt_dlp_extras() -> &'static Vec<String> {
-    static EXTRAS: OnceLock<Vec<String>> = OnceLock::new();
-    EXTRAS.get_or_init(|| {
+/// The JavaScript runtime flags, resolved once: neither the binary nor the
+/// runtime changes while the app runs.
+fn js_runtime_args() -> &'static Vec<String> {
+    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+    ARGS.get_or_init(|| {
         let mut args: Vec<String> = Vec::new();
         if ytdlp_supports_js_runtimes() {
             if let Some((name, path)) = js_runtime() {
@@ -103,16 +103,35 @@ fn yt_dlp_extras() -> &'static Vec<String> {
                 args.push(format!("{}:{}", name, path.display()));
             }
         }
-        if let Some((flag, value)) = cookie_args() {
-            args.push(flag.to_string());
-            args.push(value);
-        }
         args
     })
 }
 
+/// Flags added to every yt-dlp call so metadata lookups and downloads behave
+/// the same way. `choice` indexes `COOKIE_BROWSERS`.
+fn yt_dlp_extras(choice: usize) -> Vec<String> {
+    let mut args = js_runtime_args().clone();
+    if let Some(browser) = COOKIE_BROWSERS.get(choice).copied().flatten() {
+        args.push("--cookies-from-browser".to_string());
+        args.push(browser.to_string());
+    } else if let Some((flag, value)) = cookie_env_args() {
+        args.push(flag.to_string());
+        args.push(value);
+    }
+    args
+}
+
+/// The browser name for the footer chip.
+fn cookie_label(choice: usize) -> &'static str {
+    COOKIE_BROWSERS
+        .get(choice)
+        .copied()
+        .flatten()
+        .unwrap_or("none")
+}
+
 /// One line per extra, for the startup output and the session log.
-fn yt_dlp_notes() -> Vec<String> {
+fn yt_dlp_notes(choice: usize) -> Vec<String> {
     let mut notes = Vec::new();
     notes.push(match (js_runtime(), ytdlp_supports_js_runtimes()) {
         (Some((name, path)), true) => format!("JS runtime: {} ({})", name, path.display()),
@@ -121,13 +140,20 @@ fn yt_dlp_notes() -> Vec<String> {
             "JS runtime: none found - install deno (YouTube then offers fewer formats)".to_string()
         }
     });
-    if let Some((flag, value)) = cookie_args() {
+    if let Some(browser) = COOKIE_BROWSERS.get(choice).copied().flatten() {
+        notes.push(format!("Cookies: browser {}", browser));
+    } else if let Some((flag, value)) = cookie_env_args() {
         let kind = if flag == "--cookies" {
             "file"
         } else {
             "browser"
         };
-        notes.push(format!("Cookies: {} {}", kind, value));
+        notes.push(format!(
+            "Cookies: {} {} (from the environment)",
+            kind, value
+        ));
+    } else {
+        notes.push("Cookies: none (press c in the app to use a browser's)".to_string());
     }
     notes
 }
@@ -290,6 +316,8 @@ enum AppState {
     SelectQuality,
     Downloading,
     Finished,
+    /// Cookies picker, reachable from any screen with `c`.
+    SelectCookies,
 }
 
 /// Something on screen the user can click.
@@ -302,6 +330,8 @@ enum Action {
     Quit,
     SelectAll,
     SelectNone,
+    /// The `cookies: …` chip in the footer.
+    Cookies,
 }
 
 #[derive(Clone, Debug)]
@@ -382,6 +412,11 @@ struct App {
     hit_areas: Vec<(Rect, Action)>,
     hovered: Option<Action>,
     should_quit: bool,
+
+    // Which browser to take YouTube cookies from, and where to return to after
+    // the picker closes
+    cookie_choice: usize,
+    cookies_return: AppState,
 }
 
 impl App {
@@ -442,6 +477,8 @@ impl App {
             hit_areas: Vec::new(),
             hovered: None,
             should_quit: false,
+            cookie_choice: 0,
+            cookies_return: AppState::SelectDirectory,
         };
         app.refresh_directory();
         app
@@ -476,6 +513,7 @@ impl App {
             AppState::SelectQuality => AppState::SelectFormat,
             AppState::Downloading => AppState::SelectQuality,
             AppState::Finished => AppState::Finished,
+            AppState::SelectCookies => self.cookies_return,
         };
     }
 
@@ -498,7 +536,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ytdlp_path = ensure_ytdlp_exists();
     println!("Using yt-dlp: {}", ytdlp_path.display());
     let _ = YTDLP_PATH.set(ytdlp_path);
-    for note in yt_dlp_notes() {
+    for note in yt_dlp_notes(0) {
         println!("{}", note);
     }
     enable_raw_mode()?;
@@ -554,6 +592,26 @@ fn run_app<B: ratatui::backend::Backend>(
                     && key.code == KeyCode::Char('c')
                 {
                     return Ok(());
+                }
+
+                // Screens that take typed text must keep the letter, so the
+                // shortcut only applies elsewhere.
+                if key.code == KeyCode::Char('c')
+                    && key.modifiers.is_empty()
+                    && !matches!(
+                        app.state,
+                        AppState::InputQuery
+                            | AppState::InputCustomFolder
+                            | AppState::FetchingMetadata
+                            | AppState::Downloading
+                    )
+                {
+                    if app.state == AppState::SelectCookies {
+                        app.state = app.cookies_return;
+                    } else {
+                        open_cookies(app);
+                    }
+                    continue;
                 }
 
                 match key.code {
@@ -684,6 +742,7 @@ fn confirm_state(app: &mut App) -> bool {
             app.state = AppState::Downloading;
             start_batch_download_thread(app);
         }
+        AppState::SelectCookies => app.state = app.cookies_return,
         AppState::Finished => return true,
         AppState::FetchingMetadata | AppState::Downloading => {}
     }
@@ -740,6 +799,9 @@ fn move_selection(app: &mut App, forward: bool) {
         AppState::SelectQuality => {
             app.quality_index = next_index(app.quality_index, app.qualities.len(), forward);
         }
+        AppState::SelectCookies => {
+            app.cookie_choice = next_index(app.cookie_choice, COOKIE_OPTIONS.len(), forward);
+        }
         AppState::Downloading | AppState::Finished => {
             app.log_scroll = if forward {
                 app.log_scroll.saturating_add(1)
@@ -758,6 +820,7 @@ fn option_index(app: &App) -> usize {
         AppState::SelectExtrasOption => app.extras_option_index,
         AppState::SelectFormat => app.format_index,
         AppState::SelectQuality => app.quality_index,
+        AppState::SelectCookies => app.cookie_choice,
         _ => 0,
     }
 }
@@ -769,6 +832,7 @@ fn set_option_index(app: &mut App, index: usize) {
         AppState::SelectExtrasOption => app.extras_option_index = index,
         AppState::SelectFormat => app.format_index = index,
         AppState::SelectQuality => app.quality_index = index,
+        AppState::SelectCookies => app.cookie_choice = index,
         _ => {}
     }
 }
@@ -779,6 +843,15 @@ fn set_all_selected(app: &mut App, selected: bool) {
             video.selected = selected;
         }
     }
+}
+
+/// Opens the cookies picker over whatever screen is showing.
+fn open_cookies(app: &mut App) {
+    if app.state == AppState::SelectCookies {
+        return;
+    }
+    app.cookies_return = app.state;
+    app.state = AppState::SelectCookies;
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
@@ -809,6 +882,7 @@ fn run_action(app: &mut App, action: Action) {
             }
         }
         Action::Quit => app.should_quit = true,
+        Action::Cookies => open_cookies(app),
         Action::SelectAll => set_all_selected(app, true),
         Action::SelectNone => set_all_selected(app, false),
         Action::Row(index) => match app.state {
@@ -834,7 +908,8 @@ fn run_action(app: &mut App, action: Action) {
             | AppState::SelectPrefixOption
             | AppState::SelectExtrasOption
             | AppState::SelectFormat
-            | AppState::SelectQuality => {
+            | AppState::SelectQuality
+            | AppState::SelectCookies => {
                 if option_index(app) == index {
                     if confirm_state(app) {
                         app.should_quit = true;
@@ -853,6 +928,7 @@ fn start_fetch_metadata_thread(app: &mut App) {
     let logs = Arc::clone(&app.logs);
     let fetched_videos = Arc::clone(&app.fetched_videos);
     let fetch_done = Arc::clone(&app.fetch_done);
+    let cookies = app.cookie_choice;
 
     if let Ok(mut videos) = fetched_videos.lock() {
         videos.clear();
@@ -885,15 +961,36 @@ fn start_fetch_metadata_thread(app: &mut App) {
         let mut errors = Vec::new();
 
         for target in targets {
-            let output = Command::new(&ytdlp_bin)
-                .arg("-j")
-                .arg("--flat-playlist")
-                .arg("--no-warnings")
-                .args(yt_dlp_extras())
-                .arg(&target)
-                .output();
+            // YouTube answers part of the requests from a busy address with
+            // 429 / "confirm you're not a bot"; the same request usually gets
+            // through a moment later, so the lookup is retried before the user
+            // is told the link could not be read.
+            let mut output = None;
+            for attempt in 0..3u8 {
+                if attempt > 0 {
+                    log_line(&logs, format!("  metadata retry {}/2", attempt));
+                    thread::sleep(Duration::from_secs(2));
+                }
 
-            match output {
+                let result = Command::new(&ytdlp_bin)
+                    .arg("-j")
+                    .arg("--flat-playlist")
+                    .arg("--no-warnings")
+                    .args(yt_dlp_extras(cookies))
+                    .arg(&target)
+                    .output();
+
+                let worked = matches!(
+                    &result,
+                    Ok(out) if out.stdout.iter().any(|byte| !byte.is_ascii_whitespace())
+                );
+                output = Some(result);
+                if worked {
+                    break;
+                }
+            }
+
+            match output.expect("the retry loop runs at least once") {
                 Ok(out) => {
                     let stdout_str = String::from_utf8_lossy(&out.stdout);
                     let mut found = 0usize;
@@ -1007,6 +1104,30 @@ struct DownloadSettings<'a> {
     bitrate: &'a str,
     is_mp3: bool,
     extras: usize,
+    cookies: usize,
+}
+
+/// Progress arrives many times a second and from both streams. Each update
+/// replaces the previous one, so the session log keeps a single live line
+/// instead of hundreds of copies of the same percentage.
+fn log_progress(logs: &Arc<Mutex<Vec<String>>>, line: String) {
+    if let Ok(mut guard) = logs.lock() {
+        let merge = guard
+            .last()
+            .map(|last| last.starts_with("[download] ") && last.contains('%'))
+            .unwrap_or(false);
+        if merge {
+            if let Some(last) = guard.last_mut() {
+                *last = line;
+            }
+        } else {
+            guard.push(line);
+        }
+    }
+}
+
+fn is_progress_line(line: &str) -> bool {
+    line.starts_with("[download] ") && line.contains('%')
 }
 
 /// Forwards yt-dlp output to the log and returns the files it reports as written.
@@ -1019,7 +1140,13 @@ fn read_stdout(stream: ChildStdout, logs: &Arc<Mutex<Vec<String>>>) -> Vec<PathB
                 log_line(logs, format!("written: {}", path.display()));
                 written.push(path);
             }
-            None => log_line(logs, line),
+            None => {
+                if is_progress_line(&line) {
+                    log_progress(logs, line);
+                } else {
+                    log_line(logs, line);
+                }
+            }
         }
     }
     written
@@ -1039,6 +1166,8 @@ fn read_stderr(stream: ChildStderr, logs: &Arc<Mutex<Vec<String>>>) -> Option<St
             last_error = Some(line.to_string());
         } else if line.contains("WARNING:") {
             log_line(logs, format!("WARN: {}", line));
+        } else if is_progress_line(line) {
+            log_progress(logs, line.to_string());
         } else {
             log_line(logs, line);
         }
@@ -1058,15 +1187,26 @@ fn download_item(
 ) -> Result<Option<PathBuf>, String> {
     let mut last_error = String::new();
 
-    for attempt in 0..3u8 {
+    for attempt in 0..4u8 {
         if attempt > 0 {
             log_line(
                 logs,
-                format!("  retry {}/2 - previous attempt: {}", attempt, last_error),
+                format!("  retry {}/3 - previous attempt: {}", attempt, last_error),
             );
+            // A 429 or the bot check is YouTube throttling this address, which
+            // clears within seconds; waiting instead of hammering is what makes
+            // the next attempt work.
+            let throttle = last_error.contains("429")
+                || last_error.contains("Sign in to confirm")
+                || last_error.contains("not a bot");
+            thread::sleep(Duration::from_secs(if throttle {
+                4 * u64::from(attempt)
+            } else {
+                1
+            }));
         }
 
-        let format = if attempt == 2 {
+        let format = if attempt >= 2 {
             if settings.is_mp3 { "ba/b" } else { "bv*+ba/b" }
         } else {
             settings.format
@@ -1078,7 +1218,7 @@ fn download_item(
         // Each item is downloaded individually, so a video that also belongs to
         // a playlist must not drag the whole playlist in.
         cmd.args(["--no-playlist", "--ignore-errors", "--no-overwrites"]);
-        cmd.args(yt_dlp_extras());
+        cmd.args(yt_dlp_extras(settings.cookies));
         cmd.args([
             "--retries",
             "10",
@@ -1192,6 +1332,7 @@ fn start_batch_download_thread(app: &mut App) {
     let logs = Arc::clone(&app.logs);
     let download_active = Arc::clone(&app.download_active);
     let stats = Arc::clone(&app.stats);
+    let cookie_choice = app.cookie_choice;
     let ytdlp_bin = YTDLP_PATH
         .get()
         .cloned()
@@ -1234,7 +1375,7 @@ fn start_batch_download_thread(app: &mut App) {
         if let Ok(mut guard) = logs.lock() {
             guard.push(format!("Saving to: {}", target_dir.display()));
             guard.push(format!("Using yt-dlp: {}", ytdlp_bin.display()));
-            guard.extend(yt_dlp_notes());
+            guard.extend(yt_dlp_notes(cookie_choice));
         }
 
         for (index, video) in selected_videos.into_iter().enumerate() {
@@ -1300,6 +1441,7 @@ fn start_batch_download_thread(app: &mut App) {
                 bitrate,
                 is_mp3,
                 extras: extras_choice,
+                cookies: cookie_choice,
             };
 
             match download_item(&settings, &template, &video.url, &logs) {
@@ -1425,6 +1567,35 @@ const QUALITY_DESCRIPTIONS: [&str; 5] = [
     "Up to 360p (or 128 kbps for MP3).",
 ];
 
+/// Browsers the cookies may come from, in the order the picker lists them.
+const COOKIE_OPTIONS: [&str; 6] = [
+    "No cookies (anonymous request)",
+    "Google Chrome",
+    "Chromium",
+    "Mozilla Firefox",
+    "Brave",
+    "Microsoft Edge",
+];
+
+/// The value handed to `--cookies-from-browser`; index 0 means no cookies.
+const COOKIE_BROWSERS: [Option<&str>; 6] = [
+    None,
+    Some("chrome"),
+    Some("chromium"),
+    Some("firefox"),
+    Some("brave"),
+    Some("edge"),
+];
+
+const COOKIE_DESCRIPTIONS: [&str; 6] = [
+    "Ask YouTube anonymously. If a download fails with `Sign in to confirm you're not a bot` or `HTTP Error 429`, pick the browser you are signed in to YouTube with instead.",
+    "Read the YouTube session from Google Chrome and send it with every request, which is what gets past the bot check. Chrome can stay open.",
+    "Read cookies from Chromium.",
+    "Read cookies from Mozilla Firefox. Works whether Firefox is running or not.",
+    "Read cookies from the Brave browser.",
+    "Read cookies from Microsoft Edge.",
+];
+
 fn step_index(state: AppState) -> usize {
     match state {
         AppState::SelectDirectory => 0,
@@ -1436,6 +1607,9 @@ fn step_index(state: AppState) -> usize {
         AppState::SelectFormat => 6,
         AppState::SelectQuality => 7,
         AppState::Downloading | AppState::Finished => 8,
+        // The picker is not a step of its own; it borrows the bar of the
+        // screen it was opened from.
+        AppState::SelectCookies => 1,
     }
 }
 
@@ -1503,7 +1677,13 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
         .constraints([Constraint::Min(24), Constraint::Length(26)])
         .split(inner);
 
-    let current = step_index(app.state);
+    // The picker borrows the bar of the screen it was opened from.
+    let bar_state = if app.state == AppState::SelectCookies {
+        app.cookies_return
+    } else {
+        app.state
+    };
+    let current = step_index(bar_state);
     let mut chips: Vec<Span> = Vec::new();
     for (index, name) in STEP_NAMES.iter().enumerate() {
         let style = if index == current {
@@ -1539,7 +1719,13 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     f.render_widget(right, parts[1]);
 }
 
-fn render_footer(f: &mut ratatui::Frame, area: Rect, state: AppState, ui: &mut UiHits) {
+fn render_footer(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    state: AppState,
+    cookie_choice: usize,
+    ui: &mut UiHits,
+) {
     let hints: &[(&str, &str)] = match state {
         AppState::SelectDirectory => &[
             ("↑↓", "move"),
@@ -1547,8 +1733,14 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, state: AppState, ui: &mut U
             ("←", "folder up"),
             ("Enter", "use this folder"),
             ("Esc", "quit"),
+            ("c", "cookies"),
         ],
-        AppState::InputQuery => &[("Enter", "fetch videos"), ("Esc", "back"), ("^C", "quit")],
+        AppState::InputQuery => &[
+            ("Enter", "fetch videos"),
+            ("Esc", "back"),
+            ("c", "cookies"),
+            ("^C", "quit"),
+        ],
         AppState::FetchingMetadata => &[("Esc", "cancel and edit"), ("^C", "quit")],
         AppState::SelectVideos => &[
             ("↑↓", "move"),
@@ -1557,18 +1749,30 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, state: AppState, ui: &mut U
             ("N", "none"),
             ("Enter", "confirm"),
             ("Esc", "back"),
+            ("c", "cookies"),
         ],
         AppState::SelectFolderStructure
         | AppState::SelectPrefixOption
         | AppState::SelectExtrasOption
         | AppState::SelectFormat
-        | AppState::SelectQuality => &[("↑↓", "choose"), ("Enter", "select"), ("Esc", "back")],
+        | AppState::SelectQuality
+        | AppState::SelectCookies => &[("↑↓", "choose"), ("Enter", "select"), ("Esc", "back")],
         AppState::InputCustomFolder => &[("Enter", "confirm"), ("Esc", "back")],
         AppState::Downloading => &[("↑↓", "scroll log"), ("^C", "quit")],
         AppState::Finished => &[("Enter", "exit"), ("Esc", "exit")],
     };
 
-    let buttons: Vec<(&str, Action)> = match state {
+    let mut buttons: Vec<(String, Action)> = Vec::new();
+    if !matches!(
+        state,
+        AppState::Downloading | AppState::Finished | AppState::FetchingMetadata
+    ) {
+        buttons.push((
+            format!("cookies: {}", cookie_label(cookie_choice)),
+            Action::Cookies,
+        ));
+    }
+    let per_state: Vec<(&str, Action)> = match state {
         AppState::SelectDirectory => vec![("quit", Action::Quit), ("use folder", Action::Confirm)],
         AppState::InputQuery => vec![("back", Action::Back), ("fetch", Action::Confirm)],
         AppState::FetchingMetadata => vec![("cancel", Action::Back)],
@@ -1583,12 +1787,18 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, state: AppState, ui: &mut U
         | AppState::SelectExtrasOption
         | AppState::SelectFormat
         | AppState::SelectQuality
-        | AppState::InputCustomFolder => {
+        | AppState::InputCustomFolder
+        | AppState::SelectCookies => {
             vec![("back", Action::Back), ("continue", Action::Confirm)]
         }
         AppState::Downloading => Vec::new(),
         AppState::Finished => vec![("exit", Action::Confirm)],
     };
+    buttons.extend(
+        per_state
+            .into_iter()
+            .map(|(label, action)| (label.to_string(), action)),
+    );
 
     let row = Rect {
         x: area.x,
@@ -1858,6 +2068,15 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 &mut ui_hits,
             );
         }
+        AppState::SelectCookies => render_options(
+            f,
+            body,
+            "Send YouTube cookies from which browser?",
+            &COOKIE_OPTIONS,
+            &COOKIE_DESCRIPTIONS,
+            app.cookie_choice,
+            &mut ui_hits,
+        ),
         AppState::InputQuery => {
             let parts = Layout::default()
                 .direction(Direction::Vertical)
@@ -2156,6 +2375,6 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
         }
     }
 
-    render_footer(f, chunks[2], app.state, &mut ui_hits);
+    render_footer(f, chunks[2], app.state, app.cookie_choice, &mut ui_hits);
     app.hit_areas = ui_hits.areas;
 }

@@ -23,7 +23,7 @@ A terminal user interface (TUI) for downloading YouTube videos and playlists, bu
 - **yt-dlp** — handled for you: the app keeps its own copy next to the executable and refreshes it once a day, because YouTube rejects downloads from outdated builds (`HTTP 403`). A copy on your `PATH` is only used when the app cannot fetch one.
 - Python 3 is only needed if you use the script build of `yt-dlp` that the app downloads on Linux/macOS.
 - **A JavaScript runtime** for YouTube's player challenges: `deno`, `node` or `bun` on your `PATH`, detected and passed to `yt-dlp` automatically. Without one, some formats are unavailable.
-- Optional: `YTDL_COOKIES_FROM_BROWSER=firefox` (or `chrome`, `brave`, …) or `YTDL_COOKIES=/path/cookies.txt` when YouTube answers with *Sign in to confirm you're not a bot* or `HTTP Error 429`.
+- Optional: when YouTube answers with *Sign in to confirm you're not a bot* or `HTTP Error 429`, press `c` in the app (or click the `cookies: …` chip) and pick the browser you are signed in to YouTube with; `YTDL_COOKIES_FROM_BROWSER=firefox` / `YTDL_COOKIES=/path/cookies.txt` do the same without the UI.
 
 Detailed setup, step-by-step usage and troubleshooting: **[How to Use & Prerequisites](USAGE.md)**.
 
