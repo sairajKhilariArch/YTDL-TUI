@@ -8,6 +8,7 @@ A terminal user interface (TUI) for downloading YouTube videos and playlists, bu
 - Paste a **single video URL**, a **playlist URL**, several URLs at once (comma separated), or a plain search term
 - Batch select individual videos or download entire playlists (`Space` toggle, `A` all, `N` none)
 - **Download queue**: several videos can be queued at once, up to six download in parallel, and any job can be paused, resumed, canceled, retried or moved up and down the queue
+- **History** (`h`): every finished job is recorded in `~/.local/share/ytdl-tui/history.json`, with a search filter, re-download, opening the download folder, and removing a record without deleting the file
 - Customizable folder structures (by playlist/channel, uploader, upload year, or a custom name)
 - Filename prefix options (batch track numbers, upload dates)
 - Subtitle and chapter embedding options

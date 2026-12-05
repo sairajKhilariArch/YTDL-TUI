@@ -185,6 +185,23 @@ Pausing or canceling stops that job's `yt-dlp` process and keeps its partial `.p
 
 The footer buttons do the same with the mouse: `pause`, `cancel`, `retry`, `up`, `down`, `-`, `+`, `back`.
 
+### History and library
+
+Press `h` from any screen (or click the `history` chip) to see everything the queue has finished, newest last. Each row shows `✓` for a file that was written or `✗` for a failed job, the title, the path (or the error), and how long ago it happened.
+
+| Key | Action |
+| --- | --- |
+| Type anything | Filter by title, file path or folder |
+| `↑` / `↓` | Move the cursor |
+| `Enter` | Open the record's download folder in your file manager |
+| `Ctrl+R` | Queue that download again, with the settings it used |
+| `Delete` | Remove the record; the downloaded file is **not** touched |
+| `Esc` | Close |
+
+The same actions are on the footer buttons (`open folder`, `re-download`, `remove`, `close`). If a recorded file has since been deleted, its row says `file no longer on disk` while the record stays, so you can re-download it.
+
+History is stored in `~/.local/share/ytdl-tui/history.json` (`%APPDATA%\YTDL-TUI` on Windows, `$XDG_DATA_HOME` when set) and keeps the most recent 500 records. Deleting that file only clears the list.
+
 ### Output naming
 
 Files are written as:

@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod history;
 mod queue;
 
 /// Resolved location of the yt-dlp executable (local file, next to the app, or
@@ -317,6 +318,8 @@ enum AppState {
     SelectQuality,
     /// The download queue: queued, running and finished jobs.
     Queue,
+    /// Download history, reachable with `h`.
+    History,
     /// Cookies picker, reachable from any screen with `c`.
     SelectCookies,
 }
@@ -333,6 +336,11 @@ enum Action {
     SelectNone,
     /// The `cookies: …` chip in the footer.
     Cookies,
+    /// The `history` chip in the footer.
+    History,
+    HistoryOpen,
+    HistoryRetry,
+    HistoryRemove,
     Cancel,
     Retry,
     MoveUp,
@@ -402,6 +410,15 @@ struct App {
     // The download queue, and which job is highlighted
     queue: queue::Queue,
     queue_selected: usize,
+
+    // Download history: what was written, the search filter over it, and the
+    // jobs already recorded so each one is stored once per final state
+    history: Vec<history::Entry>,
+    history_selected: usize,
+    history_filter: String,
+    history_return: AppState,
+    history_note: String,
+    recorded: Vec<(usize, queue::JobState)>,
 
     // Message shown on the input screen (errors, hints)
     status_message: String,
@@ -480,6 +497,12 @@ impl App {
             fetch_done: Arc::new(AtomicBool::new(false)),
             queue,
             queue_selected: 0,
+            history: history::load(),
+            history_selected: 0,
+            history_filter: String::new(),
+            history_return: AppState::SelectDirectory,
+            history_note: String::new(),
+            recorded: Vec::new(),
             status_message: String::new(),
             tick: 0,
             hit_areas: Vec::new(),
@@ -520,6 +543,7 @@ impl App {
             AppState::SelectFormat => AppState::SelectExtrasOption,
             AppState::SelectQuality => AppState::SelectFormat,
             AppState::Queue => AppState::SelectQuality,
+            AppState::History => self.history_return,
             AppState::SelectCookies => self.cookies_return,
         };
     }
@@ -575,10 +599,12 @@ fn run_app<B: ratatui::backend::Backend>(
     app: &mut App,
 ) -> io::Result<()> {
     loop {
+        record_finished_jobs(app);
         terminal.draw(|f| ui(f, app))?;
 
         if event::poll(Duration::from_millis(100))? {
             let event = event::read()?;
+
             if let Event::Mouse(mouse) = &event {
                 handle_mouse(app, mouse.clone());
                 if app.should_quit {
@@ -607,6 +633,7 @@ fn run_app<B: ratatui::backend::Backend>(
                             | AppState::InputCustomFolder
                             | AppState::FetchingMetadata
                             | AppState::Queue
+                            | AppState::History
                     )
                 {
                     if app.state == AppState::SelectCookies {
@@ -614,6 +641,29 @@ fn run_app<B: ratatui::backend::Backend>(
                     } else {
                         open_cookies(app);
                     }
+                    continue;
+                }
+
+                if key.code == KeyCode::Char('h')
+                    && key.modifiers.is_empty()
+                    && !matches!(
+                        app.state,
+                        AppState::InputQuery
+                            | AppState::InputCustomFolder
+                            | AppState::FetchingMetadata
+                            | AppState::History
+                            | AppState::SelectCookies
+                    )
+                {
+                    open_history(app);
+                    continue;
+                }
+
+                if key.modifiers.contains(event::KeyModifiers::CONTROL)
+                    && key.code == KeyCode::Char('r')
+                    && app.state == AppState::History
+                {
+                    history_retry(app);
                     continue;
                 }
 
@@ -631,8 +681,17 @@ fn run_app<B: ratatui::backend::Backend>(
                         AppState::InputCustomFolder => {
                             app.custom_folder_input.pop();
                         }
+                        AppState::History => {
+                            app.history_filter.pop();
+                            app.history_selected = 0;
+                        }
                         _ => {}
                     },
+                    KeyCode::Delete => {
+                        if app.state == AppState::History {
+                            history_remove(app);
+                        }
+                    }
                     KeyCode::Char(c) => match app.state {
                         AppState::InputQuery => {
                             app.query_input.push(c);
@@ -687,6 +746,10 @@ fn run_app<B: ratatui::backend::Backend>(
                             '-' | '_' => adjust_max(app, false),
                             _ => {}
                         },
+                        AppState::History => {
+                            app.history_filter.push(c);
+                            app.history_selected = 0;
+                        }
                         _ => {}
                     },
                     KeyCode::Left => {
@@ -709,6 +772,8 @@ fn run_app<B: ratatui::backend::Backend>(
                     KeyCode::Enter => {
                         if app.state == AppState::Queue {
                             toggle_pause(app);
+                        } else if app.state == AppState::History {
+                            history_open_folder(app);
                         } else if confirm_state(app) {
                             return Ok(());
                         }
@@ -763,7 +828,7 @@ fn confirm_state(app: &mut App) -> bool {
         AppState::SelectFormat => app.state = AppState::SelectQuality,
         AppState::SelectQuality => enqueue_selected(app),
         AppState::SelectCookies => app.state = app.cookies_return,
-        AppState::FetchingMetadata | AppState::Queue => {}
+        AppState::FetchingMetadata | AppState::Queue | AppState::History => {}
     }
 
     false
@@ -883,6 +948,134 @@ fn adjust_max(app: &mut App, more: bool) {
     queue::set_max_concurrent(&app.queue, next);
 }
 
+/// Indices into `app.history` that pass the current filter, in display order.
+fn filtered_history(app: &App) -> Vec<usize> {
+    let needle = app.history_filter.trim();
+    app.history
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.matches(needle))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn open_history(app: &mut App) {
+    if app.state == AppState::History {
+        return;
+    }
+    app.history_return = app.state;
+    app.history_filter.clear();
+    app.history_note.clear();
+    app.history_selected = 0;
+    app.state = AppState::History;
+}
+
+fn history_open_folder(app: &mut App) {
+    let Some(index) = filtered_history(app).get(app.history_selected).copied() else {
+        return;
+    };
+    let dir = app.history[index].dir.clone();
+    app.history_note = match history::open_folder(&dir) {
+        Ok(()) => format!("Opened {}", dir),
+        Err(error) => error,
+    };
+}
+
+/// Queues the recorded download again, with the settings it used.
+fn history_retry(app: &mut App) {
+    let Some(index) = filtered_history(app).get(app.history_selected).copied() else {
+        return;
+    };
+    let entry = app.history[index].clone();
+    let spec = queue::JobSpec {
+        title: entry.title.clone(),
+        url: entry.url.clone(),
+        dir: PathBuf::from(&entry.dir),
+        template: if entry.template.is_empty() {
+            "%(title)s.mp4".to_string()
+        } else {
+            entry.template.clone()
+        },
+        format: if entry.format.is_empty() {
+            "bestvideo+bestaudio/best".to_string()
+        } else {
+            entry.format.clone()
+        },
+        bitrate: entry.bitrate.clone(),
+        is_mp3: entry.is_mp3,
+        extras: entry.extras,
+        cookies: app.cookie_choice,
+    };
+    app.queue_selected = queue::enqueue(&app.queue, vec![spec]);
+    app.history_note = format!("Queued {}", entry.title);
+    app.state = AppState::Queue;
+}
+
+/// Drops the record; the downloaded file stays on disk.
+fn history_remove(app: &mut App) {
+    let Some(index) = filtered_history(app).get(app.history_selected).copied() else {
+        return;
+    };
+    let removed = app.history.remove(index);
+    history::save(&app.history);
+    app.history_note = format!("Removed \"{}\" from history (file kept)", removed.title);
+    if app.history_selected > 0 {
+        app.history_selected -= 1;
+    }
+}
+
+/// Stores every job that reached a final state since the last frame, so the
+/// history survives restarts without the queue knowing about it.
+fn record_finished_jobs(app: &mut App) {
+    let mut fresh: Vec<(usize, queue::JobState, history::Entry)> = Vec::new();
+    {
+        let state = match app.queue.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for job in state.jobs.iter() {
+            if !job.state.is_terminal() {
+                continue;
+            }
+            if app
+                .recorded
+                .iter()
+                .any(|(id, recorded)| *id == job.id && *recorded == job.state)
+            {
+                continue;
+            }
+            let entry = history::new_entry(
+                job.spec.title.clone(),
+                job.spec.url.clone(),
+                job.spec.dir.display().to_string(),
+                job.spec.template.clone(),
+                job.spec.format.clone(),
+                job.spec.bitrate.clone(),
+                job.spec.is_mp3,
+                job.spec.extras,
+                job.state == queue::JobState::Done,
+                job.output
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+                job.error.clone(),
+            );
+            fresh.push((job.id, job.state, entry));
+        }
+    }
+
+    if fresh.is_empty() {
+        return;
+    }
+
+    for (id, state, entry) in fresh {
+        app.recorded.retain(|(recorded_id, _)| *recorded_id != id);
+        app.recorded.push((id, state));
+        app.history.push(entry);
+    }
+    history::save(&app.history);
+}
+
 fn next_index(current: usize, total: usize, forward: bool) -> usize {
     if total == 0 {
         return 0;
@@ -938,6 +1131,10 @@ fn move_selection(app: &mut App, forward: bool) {
         AppState::Queue => {
             let total = app.queue.lock().map(|state| state.jobs.len()).unwrap_or(0);
             app.queue_selected = next_index(app.queue_selected, total, forward);
+        }
+        AppState::History => {
+            let total = filtered_history(app).len();
+            app.history_selected = next_index(app.history_selected, total, forward);
         }
         AppState::InputQuery | AppState::FetchingMetadata | AppState::InputCustomFolder => {}
     }
@@ -1026,6 +1223,10 @@ fn run_action(app: &mut App, action: Action) {
         }
         Action::MoreWorkers => adjust_max(app, true),
         Action::FewerWorkers => adjust_max(app, false),
+        Action::History => open_history(app),
+        Action::HistoryOpen => history_open_folder(app),
+        Action::HistoryRetry => history_retry(app),
+        Action::HistoryRemove => history_remove(app),
         Action::SelectAll => set_all_selected(app, true),
         Action::SelectNone => set_all_selected(app, false),
         Action::Row(index) => match app.state {
@@ -1416,6 +1617,7 @@ fn step_index(state: AppState) -> usize {
         // The picker is not a step of its own; it borrows the bar of the
         // screen it was opened from.
         AppState::SelectCookies => 1,
+        AppState::History => 1,
     }
 }
 
@@ -1559,6 +1761,13 @@ fn render_footer(
             ("+/-", "workers"),
             ("Esc", "back"),
         ],
+        AppState::History => &[
+            ("↑↓", "select"),
+            ("Enter", "open folder"),
+            ("^R", "re-download"),
+            ("Del", "remove"),
+            ("Esc", "close"),
+        ],
     };
 
     let mut buttons: Vec<(String, Action)> = Vec::new();
@@ -1597,7 +1806,19 @@ fn render_footer(
             ("+", Action::MoreWorkers),
             ("back", Action::Back),
         ],
+        AppState::History => vec![
+            ("open folder", Action::HistoryOpen),
+            ("re-download", Action::HistoryRetry),
+            ("remove", Action::HistoryRemove),
+            ("close", Action::Back),
+        ],
     };
+    if !matches!(
+        state,
+        AppState::History | AppState::Queue | AppState::FetchingMetadata
+    ) {
+        buttons.push(("history".to_string(), Action::History));
+    }
     buttons.extend(
         per_state
             .into_iter()
@@ -1867,6 +2088,72 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 body,
                 format!(" Save files to: {} ", app.current_dir.display()),
                 Some(format!("{} folders", total)),
+                rows,
+                selected,
+                &mut ui_hits,
+            );
+        }
+        AppState::History => {
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(3), Constraint::Min(4)])
+                .split(body);
+
+            let title = if app.history_note.is_empty() {
+                " Search history ".to_string()
+            } else {
+                format!(" Search history · {} ", app.history_note)
+            };
+            render_input_panel(
+                f,
+                parts[0],
+                &title,
+                &app.history_filter,
+                "type to filter by title, file or folder",
+            );
+
+            let indices = filtered_history(app);
+            let rows: Vec<Line<'static>> = indices
+                .iter()
+                .map(|index| {
+                    let entry = &app.history[*index];
+                    let (mark, colour) = if entry.ok {
+                        ("✓ ", OK)
+                    } else {
+                        ("✗ ", ACCENT)
+                    };
+                    let detail = if entry.ok {
+                        if entry.file_exists() {
+                            entry.path.clone()
+                        } else {
+                            format!("{} (file no longer on disk)", entry.path)
+                        }
+                    } else {
+                        entry.error.clone()
+                    };
+                    Line::from(vec![
+                        Span::styled(mark, Style::default().fg(colour)),
+                        Span::styled(entry.title.clone(), Style::default().fg(TEXT)),
+                        Span::styled(format!("  {}", detail), Style::default().fg(MUTED)),
+                        Span::styled(
+                            format!("  {}", history::ago(entry.when)),
+                            Style::default().fg(ACCENT_SOFT),
+                        ),
+                    ])
+                })
+                .collect();
+
+            let total = rows.len();
+            let selected = if total == 0 {
+                None
+            } else {
+                Some(app.history_selected.min(total - 1))
+            };
+            render_rows(
+                f,
+                parts[1],
+                format!(" {} matching entries ", total),
+                Some(format!("{} in history", app.history.len())),
                 rows,
                 selected,
                 &mut ui_hits,
