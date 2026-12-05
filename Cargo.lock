@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "YTDL-TUI"
-version = "14.3.2"
+version = "14.3.3"
 dependencies = [
  "crossterm",
  "ratatui",
