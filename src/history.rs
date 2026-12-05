@@ -21,7 +21,13 @@ pub struct Entry {
     pub template: String,
     pub format: String,
     pub bitrate: String,
-    pub is_mp3: bool,
+    /// Merge container the job used; empty on records written before it was
+    /// stored, which fall back to the template's extension.
+    #[serde(default)]
+    pub container: String,
+    /// Audio format when the job extracted audio, empty for a video download.
+    #[serde(default)]
+    pub audio_format: String,
     pub extras: usize,
     /// True when the job produced a file.
     pub ok: bool,
@@ -66,7 +72,8 @@ pub fn new_entry(
     template: String,
     format: String,
     bitrate: String,
-    is_mp3: bool,
+    container: String,
+    audio_format: String,
     extras: usize,
     ok: bool,
     path: String,
@@ -79,7 +86,8 @@ pub fn new_entry(
         template,
         format,
         bitrate,
-        is_mp3,
+        container,
+        audio_format,
         extras,
         ok,
         path,

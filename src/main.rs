@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod formats;
 mod history;
 mod queue;
 
@@ -316,6 +317,10 @@ enum AppState {
     SelectExtrasOption,
     SelectFormat,
     SelectQuality,
+    SelectVideoCodec,
+    SelectAudioCodec,
+    /// Estimated size of what the chosen format would download.
+    Estimate,
     /// The download queue: queued, running and finished jobs.
     Queue,
     /// Download history, reachable with `h`.
@@ -404,6 +409,13 @@ struct App {
     quality_index: usize,
     formats: Vec<&'static str>,
     qualities: Vec<&'static str>,
+    // Codec choices the current container accepts, and the highlight in each.
+    vcodec_options: Vec<usize>,
+    acodec_options: Vec<usize>,
+    vcodec_index: usize,
+    acodec_index: usize,
+    /// Size estimates for the selected videos, filled in by a background probe.
+    estimates: Arc<Mutex<Vec<Estimate>>>,
 
     // Progress & Logs
     logs: Arc<Mutex<Vec<String>>>,
@@ -487,14 +499,13 @@ impl App {
 
             format_index: 0,
             quality_index: 0,
-            formats: vec!["MP4 (Video + Audio)", "MP3 (Audio Only)"],
-            qualities: vec![
-                "Best Available",
-                "1080p (or 320kbps MP3)",
-                "720p (or 256kbps MP3)",
-                "480p (or 192kbps MP3)",
-                "360p (or 128kbps MP3)",
-            ],
+            formats: formats::CONTAINERS.to_vec(),
+            qualities: formats::RESOLUTIONS.to_vec(),
+            vcodec_options: formats::video_codec_options(0),
+            acodec_options: formats::audio_codec_options(0),
+            vcodec_index: 0,
+            acodec_index: 0,
+            estimates: Arc::new(Mutex::new(Vec::new())),
 
             logs: Arc::new(Mutex::new(Vec::new())),
             fetch_done: Arc::new(AtomicBool::new(false)),
@@ -546,6 +557,15 @@ impl App {
             AppState::SelectExtrasOption => AppState::SelectPrefixOption,
             AppState::SelectFormat => AppState::SelectExtrasOption,
             AppState::SelectQuality => AppState::SelectFormat,
+            AppState::SelectVideoCodec => AppState::SelectQuality,
+            AppState::SelectAudioCodec => AppState::SelectVideoCodec,
+            AppState::Estimate => {
+                if formats::is_audio(self.format_index) {
+                    AppState::SelectQuality
+                } else {
+                    AppState::SelectAudioCodec
+                }
+            }
             AppState::Queue => AppState::SelectQuality,
             AppState::History => self.history_return,
             AppState::SelectCookies => self.cookies_return,
@@ -843,8 +863,20 @@ fn confirm_state(app: &mut App) -> bool {
         }
         AppState::SelectPrefixOption => app.state = AppState::SelectExtrasOption,
         AppState::SelectExtrasOption => app.state = AppState::SelectFormat,
-        AppState::SelectFormat => app.state = AppState::SelectQuality,
-        AppState::SelectQuality => enqueue_selected(app),
+        AppState::SelectFormat => {
+            apply_container_choice(app);
+            app.state = AppState::SelectQuality;
+        }
+        AppState::SelectQuality => {
+            if formats::is_audio(app.format_index) {
+                start_estimate(app);
+            } else {
+                app.state = AppState::SelectVideoCodec;
+            }
+        }
+        AppState::SelectVideoCodec => app.state = AppState::SelectAudioCodec,
+        AppState::SelectAudioCodec => start_estimate(app),
+        AppState::Estimate => enqueue_selected(app),
         AppState::SelectCookies => app.state = app.cookies_return,
         AppState::FetchingMetadata | AppState::Queue | AppState::History => {}
     }
@@ -864,8 +896,7 @@ fn enqueue_selected(app: &mut App) {
         return;
     }
 
-    let is_mp3 = app.format_index == 1;
-    let quality_choice = app.quality_index;
+    let plan = formats::plan(format_choice(app));
     let folder_struct_choice = app.folder_structure_index;
     let custom_folder_name = app.custom_folder_input.trim().to_string();
     let prefix_choice = app.prefix_option_index;
@@ -874,27 +905,6 @@ fn enqueue_selected(app: &mut App) {
         .iter()
         .enumerate()
         .map(|(index, video)| {
-            let format = if is_mp3 {
-                "bestaudio/best".to_string()
-            } else {
-                match quality_choice {
-                    1 => "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
-                    2 => "bestvideo[height<=720]+bestaudio/best[height<=720]",
-                    3 => "bestvideo[height<=480]+bestaudio/best[height<=480]",
-                    4 => "bestvideo[height<=360]+bestaudio/best[height<=360]",
-                    _ => "bestvideo+bestaudio/best",
-                }
-                .to_string()
-            };
-            let bitrate = match quality_choice {
-                1 => "320K",
-                2 => "256K",
-                3 => "192K",
-                4 => "128K",
-                _ => "0",
-            }
-            .to_string();
-
             let file_prefix = match prefix_choice {
                 1 => format!("{:02} - ", index + 1),
                 2 => "%(upload_date)s_".to_string(),
@@ -914,13 +924,12 @@ fn enqueue_selected(app: &mut App) {
                 dir: app.current_dir.clone(),
                 template: format!(
                     "{}{}%(title)s.{}",
-                    folder_prefix,
-                    file_prefix,
-                    if is_mp3 { "mp3" } else { "mp4" }
+                    folder_prefix, file_prefix, plan.container
                 ),
-                format,
-                bitrate,
-                is_mp3,
+                format: plan.format.clone(),
+                container: plan.container.to_string(),
+                audio_format: plan.audio_format.unwrap_or("").to_string(),
+                bitrate: plan.bitrate.clone(),
                 extras: app.extras_option_index,
                 cookies: app.cookie_choice,
             }
@@ -974,6 +983,239 @@ fn history_only_label(index: usize) -> &'static str {
     HISTORY_ONLY.get(index).copied().unwrap_or("all")
 }
 
+#[derive(Clone, Debug)]
+struct Estimate {
+    title: String,
+    bytes: Option<u64>,
+    done: bool,
+}
+
+fn format_choice(app: &App) -> formats::Choice {
+    formats::Choice {
+        container: app.format_index,
+        quality: app.quality_index,
+        vcodec: app
+            .vcodec_options
+            .get(app.vcodec_index)
+            .copied()
+            .unwrap_or(0),
+        acodec: app
+            .acodec_options
+            .get(app.acodec_index)
+            .copied()
+            .unwrap_or(0),
+    }
+}
+
+fn quality_descriptions(app: &App) -> Vec<&'static str> {
+    if formats::is_audio(app.format_index) {
+        formats::BITRATE_DESCRIPTIONS.to_vec()
+    } else {
+        formats::RESOLUTION_DESCRIPTIONS.to_vec()
+    }
+}
+
+/// Keeps the screens after the container in step with it: an audio format has
+/// bitrates instead of resolutions, and only the codecs it can hold.
+fn apply_container_choice(app: &mut App) {
+    let options = if formats::is_audio(app.format_index) {
+        formats::BITRATES.to_vec()
+    } else {
+        formats::RESOLUTIONS.to_vec()
+    };
+    if app.qualities != options {
+        app.qualities = options;
+        app.quality_index = 0;
+    }
+
+    let video = app
+        .vcodec_options
+        .get(app.vcodec_index)
+        .copied()
+        .unwrap_or(0);
+    let audio = app
+        .acodec_options
+        .get(app.acodec_index)
+        .copied()
+        .unwrap_or(0);
+    app.vcodec_options = formats::video_codec_options(app.format_index);
+    app.acodec_options = formats::audio_codec_options(app.format_index);
+    app.vcodec_index = app
+        .vcodec_options
+        .iter()
+        .position(|index| *index == video)
+        .unwrap_or(0);
+    app.acodec_index = app
+        .acodec_options
+        .iter()
+        .position(|index| *index == audio)
+        .unwrap_or(0);
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[unit])
+    } else {
+        format!("{:.1} {}", value, UNITS[unit])
+    }
+}
+
+/// Asks yt-dlp how large the chosen format would be, without downloading it.
+fn yt_dlp_estimate(ytdlp: &Path, url: &str, format: &str, cookies: usize) -> Option<u64> {
+    let output = Command::new(ytdlp)
+        .args(["--simulate", "--no-playlist", "--no-warnings"])
+        .args(["-f", format])
+        .arg("-j")
+        .args(yt_dlp_extras(cookies))
+        .arg(url)
+        .output()
+        .ok()?;
+    estimate_from_json(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sums_the_parts_of_a_merged_download() {
+        let json =
+            r#"{"id":"x","requested_formats":[{"filesize":1000000},{"filesize_approx":250000}]}"#;
+        assert_eq!(estimate_from_json(json), Some(1250000));
+    }
+
+    #[test]
+    fn falls_back_to_the_single_format_size() {
+        let json = r#"{"id":"x","filesize_approx":4200}"#;
+        assert_eq!(estimate_from_json(json), Some(4200));
+    }
+
+    #[test]
+    fn unknown_sizes_stay_unknown() {
+        let json = r#"{"id":"x","requested_formats":[{"filesize":null},{"filesize_approx":null}]}"#;
+        assert_eq!(estimate_from_json(json), None);
+    }
+
+    #[test]
+    fn a_plan_puts_the_container_first_and_keeps_the_fallbacks() {
+        let plan = formats::plan(formats::Choice {
+            container: 2,
+            quality: 4,
+            vcodec: 3,
+            acodec: 2,
+        });
+        assert_eq!(plan.container, "webm");
+        assert!(
+            plan.format
+                .starts_with("bestvideo[ext=webm][height<=720][vcodec^=vp9]")
+        );
+        assert!(plan.format.ends_with("/best"));
+        assert!(plan.audio_format.is_none());
+    }
+
+    #[test]
+    fn an_audio_plan_extracts_at_the_chosen_bitrate() {
+        let plan = formats::plan(formats::Choice {
+            container: 3,
+            quality: 1,
+            ..Default::default()
+        });
+        assert_eq!(plan.container, "mp3");
+        assert_eq!(plan.audio_format, Some("mp3"));
+        assert_eq!(plan.bitrate, "320K");
+    }
+}
+
+/// The size of the selected formats: a merged video+audio download is the sum
+/// of its parts, and either exact or approximate sizes will do.
+fn estimate_from_json(text: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Part {
+        filesize: Option<u64>,
+        filesize_approx: Option<u64>,
+    }
+
+    #[derive(Deserialize)]
+    struct Info {
+        filesize: Option<u64>,
+        filesize_approx: Option<u64>,
+        requested_formats: Option<Vec<Part>>,
+    }
+
+    for line in text.lines() {
+        let Ok(info) = serde_json::from_str::<Info>(line) else {
+            continue;
+        };
+        if let Some(parts) = info.requested_formats {
+            let mut total = 0u64;
+            let mut known = false;
+            for part in parts {
+                if let Some(size) = part.filesize.or(part.filesize_approx) {
+                    total += size;
+                    known = true;
+                }
+            }
+            if known {
+                return Some(total);
+            }
+        }
+        return info.filesize.or(info.filesize_approx);
+    }
+
+    None
+}
+
+/// Opens the estimate screen and probes every selected video in the
+/// background, so the wizard never freezes on a slow lookup.
+fn start_estimate(app: &mut App) {
+    let plan = formats::plan(format_choice(app));
+    let videos: Vec<VideoItem> = app
+        .fetched_videos
+        .lock()
+        .map(|all| all.iter().filter(|video| video.selected).cloned().collect())
+        .unwrap_or_default();
+
+    {
+        let mut guard = app.estimates.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+        for video in &videos {
+            guard.push(Estimate {
+                title: video.title.clone(),
+                bytes: None,
+                done: false,
+            });
+        }
+    }
+
+    let estimates = Arc::clone(&app.estimates);
+    let cookies = app.cookie_choice;
+    let ytdlp = YTDLP_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("yt-dlp"));
+
+    thread::spawn(move || {
+        for (index, video) in videos.iter().enumerate() {
+            let bytes = yt_dlp_estimate(&ytdlp, &video.url, &plan.format, cookies);
+            if let Ok(mut guard) = estimates.lock() {
+                if let Some(slot) = guard.get_mut(index) {
+                    slot.bytes = bytes;
+                    slot.done = true;
+                }
+            }
+        }
+    });
+
+    app.state = AppState::Estimate;
+}
+
 /// Indices into `app.history` that pass the text and status filters, in
 /// display order.
 fn filtered_history(app: &App) -> Vec<usize> {
@@ -1007,7 +1249,18 @@ fn spec_from_history(app: &App, entry: &history::Entry) -> queue::JobSpec {
             entry.format.clone()
         },
         bitrate: entry.bitrate.clone(),
-        is_mp3: entry.is_mp3,
+        container: if entry.container.is_empty() {
+            // Records written before the container was stored: the template's
+            // extension says what it was.
+            Path::new(&entry.template)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("mp4")
+                .to_string()
+        } else {
+            entry.container.clone()
+        },
+        audio_format: entry.audio_format.clone(),
         extras: entry.extras,
         cookies: app.cookie_choice,
     }
@@ -1111,7 +1364,8 @@ fn record_finished_jobs(app: &mut App) {
                 job.spec.template.clone(),
                 job.spec.format.clone(),
                 job.spec.bitrate.clone(),
-                job.spec.is_mp3,
+                job.spec.container.clone(),
+                job.spec.audio_format.clone(),
                 job.spec.extras,
                 job.state == queue::JobState::Done,
                 job.output
@@ -1185,6 +1439,12 @@ fn move_selection(app: &mut App, forward: bool) {
         AppState::SelectQuality => {
             app.quality_index = next_index(app.quality_index, app.qualities.len(), forward);
         }
+        AppState::SelectVideoCodec => {
+            app.vcodec_index = next_index(app.vcodec_index, app.vcodec_options.len(), forward);
+        }
+        AppState::SelectAudioCodec => {
+            app.acodec_index = next_index(app.acodec_index, app.acodec_options.len(), forward);
+        }
         AppState::SelectCookies => {
             app.cookie_choice = next_index(app.cookie_choice, COOKIE_OPTIONS.len(), forward);
         }
@@ -1196,7 +1456,10 @@ fn move_selection(app: &mut App, forward: bool) {
             let total = filtered_history(app).len();
             app.history_selected = next_index(app.history_selected, total, forward);
         }
-        AppState::InputQuery | AppState::FetchingMetadata | AppState::InputCustomFolder => {}
+        AppState::InputQuery
+        | AppState::FetchingMetadata
+        | AppState::InputCustomFolder
+        | AppState::Estimate => {}
     }
 }
 
@@ -1207,6 +1470,8 @@ fn option_index(app: &App) -> usize {
         AppState::SelectExtrasOption => app.extras_option_index,
         AppState::SelectFormat => app.format_index,
         AppState::SelectQuality => app.quality_index,
+        AppState::SelectVideoCodec => app.vcodec_index,
+        AppState::SelectAudioCodec => app.acodec_index,
         AppState::SelectCookies => app.cookie_choice,
         _ => 0,
     }
@@ -1219,6 +1484,8 @@ fn set_option_index(app: &mut App, index: usize) {
         AppState::SelectExtrasOption => app.extras_option_index = index,
         AppState::SelectFormat => app.format_index = index,
         AppState::SelectQuality => app.quality_index = index,
+        AppState::SelectVideoCodec => app.vcodec_index = index,
+        AppState::SelectAudioCodec => app.acodec_index = index,
         AppState::SelectCookies => app.cookie_choice = index,
         _ => {}
     }
@@ -1318,6 +1585,8 @@ fn run_action(app: &mut App, action: Action) {
             | AppState::SelectExtrasOption
             | AppState::SelectFormat
             | AppState::SelectQuality
+            | AppState::SelectVideoCodec
+            | AppState::SelectAudioCodec
             | AppState::SelectCookies => {
                 if option_index(app) == index {
                     if confirm_state(app) {
@@ -1593,15 +1862,17 @@ impl UiHits {
     }
 }
 
-const STEP_NAMES: [&str; 9] = [
+const STEP_NAMES: [&str; 11] = [
     "Destination",
     "Input",
     "Select videos",
     "Folder layout",
     "Filename",
     "Extras",
-    "Format",
+    "Container",
     "Quality",
+    "Codecs",
+    "Size",
     "Download",
 ];
 
@@ -1624,19 +1895,6 @@ const EXTRAS_DESCRIPTIONS: [&str; 4] = [
     "Auto-generated English subtitles are embedded into the file.",
     "Video chapters are embedded as markers.",
     "Subtitles and chapters are both embedded.",
-];
-
-const FORMAT_DESCRIPTIONS: [&str; 2] = [
-    "Video with audio, merged into a single MP4 file.",
-    "Audio only, extracted to MP3 at the bitrate chosen next.",
-];
-
-const QUALITY_DESCRIPTIONS: [&str; 5] = [
-    "Highest quality the source offers.",
-    "Up to 1080p (or 320 kbps for MP3).",
-    "Up to 720p (or 256 kbps for MP3).",
-    "Up to 480p (or 192 kbps for MP3).",
-    "Up to 360p (or 128 kbps for MP3).",
 ];
 
 /// Browsers the cookies may come from, in the order the picker lists them.
@@ -1678,7 +1936,9 @@ fn step_index(state: AppState) -> usize {
         AppState::SelectExtrasOption => 5,
         AppState::SelectFormat => 6,
         AppState::SelectQuality => 7,
-        AppState::Queue => 8,
+        AppState::SelectVideoCodec | AppState::SelectAudioCodec => 8,
+        AppState::Estimate => 9,
+        AppState::Queue => 10,
         // The picker is not a step of its own; it borrows the bar of the
         // screen it was opened from.
         AppState::SelectCookies => 1,
@@ -1770,7 +2030,7 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let right = Paragraph::new(Line::from(vec![
         Span::styled("step ", Style::default().fg(MUTED)),
         Span::styled(
-            format!("{}/9 ", current + 1),
+            format!("{}/{} ", current + 1, STEP_NAMES.len()),
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         ),
     ]))
@@ -1815,7 +2075,14 @@ fn render_footer(
         | AppState::SelectExtrasOption
         | AppState::SelectFormat
         | AppState::SelectQuality
+        | AppState::SelectVideoCodec
+        | AppState::SelectAudioCodec
         | AppState::SelectCookies => &[("↑↓", "choose"), ("Enter", "select"), ("Esc", "back")],
+        AppState::Estimate => &[
+            ("Enter", "download"),
+            ("Esc", "change format"),
+            ("^C", "quit"),
+        ],
         AppState::InputCustomFolder => &[("Enter", "confirm"), ("Esc", "back")],
         AppState::Queue => &[
             ("↑↓", "select"),
@@ -1859,10 +2126,13 @@ fn render_footer(
         | AppState::SelectExtrasOption
         | AppState::SelectFormat
         | AppState::SelectQuality
+        | AppState::SelectVideoCodec
+        | AppState::SelectAudioCodec
         | AppState::InputCustomFolder
         | AppState::SelectCookies => {
             vec![("back", Action::Back), ("continue", Action::Confirm)]
         }
+        AppState::Estimate => vec![("back", Action::Back), ("download", Action::Confirm)],
         AppState::Queue => vec![
             ("pause", Action::Confirm),
             ("cancel", Action::Cancel),
@@ -2407,21 +2677,119 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
         AppState::SelectFormat => render_options(
             f,
             body,
-            "Video or audio?",
+            "Container / audio format",
             &app.formats,
-            &FORMAT_DESCRIPTIONS,
+            &formats::CONTAINER_DESCRIPTIONS,
             app.format_index,
             &mut ui_hits,
         ),
         AppState::SelectQuality => render_options(
             f,
             body,
-            "Quality / bitrate",
+            if formats::is_audio(app.format_index) {
+                "Audio bitrate"
+            } else {
+                "Resolution"
+            },
             &app.qualities,
-            &QUALITY_DESCRIPTIONS,
+            &quality_descriptions(app),
             app.quality_index,
             &mut ui_hits,
         ),
+        AppState::SelectVideoCodec => {
+            let labels: Vec<&'static str> = app
+                .vcodec_options
+                .iter()
+                .map(|index| formats::VIDEO_CODECS[*index])
+                .collect();
+            let descriptions: Vec<&'static str> = app
+                .vcodec_options
+                .iter()
+                .map(|index| formats::VIDEO_CODEC_DESCRIPTIONS[*index])
+                .collect();
+            render_options(
+                f,
+                body,
+                "Video codec",
+                &labels,
+                &descriptions,
+                app.vcodec_index,
+                &mut ui_hits,
+            );
+        }
+        AppState::SelectAudioCodec => {
+            let labels: Vec<&'static str> = app
+                .acodec_options
+                .iter()
+                .map(|index| formats::AUDIO_CODECS[*index])
+                .collect();
+            let descriptions: Vec<&'static str> = app
+                .acodec_options
+                .iter()
+                .map(|index| formats::AUDIO_CODEC_DESCRIPTIONS[*index])
+                .collect();
+            render_options(
+                f,
+                body,
+                "Audio codec",
+                &labels,
+                &descriptions,
+                app.acodec_index,
+                &mut ui_hits,
+            );
+        }
+        AppState::Estimate => {
+            let choice = format_choice(app);
+            let plan = formats::plan(choice);
+            let (rows, total) = {
+                let guard = app.estimates.lock().unwrap_or_else(|e| e.into_inner());
+                let mut rows = Vec::new();
+                let mut total = 0u64;
+                let mut known = false;
+                let mut pending = 0usize;
+                for estimate in guard.iter() {
+                    let detail = if !estimate.done {
+                        pending += 1;
+                        "asking yt-dlp...".to_string()
+                    } else if let Some(bytes) = estimate.bytes {
+                        total += bytes;
+                        known = true;
+                        format!("~{}", human_size(bytes))
+                    } else {
+                        "size unknown".to_string()
+                    };
+                    rows.push(Line::from(vec![
+                        Span::styled(estimate.title.clone(), Style::default().fg(TEXT)),
+                        Span::styled(format!("  {}", detail), Style::default().fg(MUTED)),
+                    ]));
+                }
+                let total = if known {
+                    if pending > 0 {
+                        format!(
+                            "known so far ~{} · {} still asking",
+                            human_size(total),
+                            pending
+                        )
+                    } else {
+                        format!("total ~{}", human_size(total))
+                    }
+                } else if pending > 0 {
+                    "measuring...".to_string()
+                } else {
+                    "total unknown".to_string()
+                };
+                (rows, total)
+            };
+            render_rows(
+                f,
+                body,
+                format!(" Estimated size · {} ", plan.summary(&choice)),
+                Some(total),
+                rows,
+                None,
+                &mut ui_hits,
+            );
+        }
         AppState::Queue => {
             let (rows, total, running, max_concurrent, done, failed, log_rows, log_lines) = {
                 let state = app.queue.lock().unwrap_or_else(|e| e.into_inner());

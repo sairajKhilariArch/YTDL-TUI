@@ -50,8 +50,11 @@ pub struct JobSpec {
     pub dir: PathBuf,
     pub template: String,
     pub format: String,
+    /// Merge container (mp4, mkv, webm) or, for audio, the extension.
+    pub container: String,
+    /// Empty for a video download; the target format when audio is extracted.
+    pub audio_format: String,
     pub bitrate: String,
-    pub is_mp3: bool,
     pub extras: usize,
     pub cookies: usize,
 }
@@ -305,8 +308,9 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
                 dir: job.spec.dir.clone(),
                 template: job.spec.template.clone(),
                 format: job.spec.format.clone(),
+                container: job.spec.container.clone(),
+                audio_format: job.spec.audio_format.clone(),
                 bitrate: job.spec.bitrate.clone(),
-                is_mp3: job.spec.is_mp3,
                 extras: job.spec.extras,
                 cookies: job.spec.cookies,
             },
@@ -325,6 +329,18 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
 
     log_line(&log, format!("Saving to: {}", spec.dir.display()));
     log_line(&log, format!("Using yt-dlp: {}", ytdlp.display()));
+    log_line(
+        &log,
+        format!(
+            "Format: {} ({})",
+            spec.format,
+            if spec.audio_format.is_empty() {
+                format!("merge to {}", spec.container)
+            } else {
+                format!("extract {} at {}", spec.audio_format, spec.bitrate)
+            }
+        ),
+    );
     log_lines(queue, id, yt_dlp_notes(spec.cookies));
 
     let mut last_error = String::new();
@@ -392,16 +408,16 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             }
         }
 
-        if spec.is_mp3 {
+        if spec.audio_format.is_empty() {
+            cmd.args(["--merge-output-format", &spec.container]);
+        } else {
             cmd.args([
                 "-x",
                 "--audio-format",
-                "mp3",
+                &spec.audio_format,
                 "--audio-quality",
                 &spec.bitrate,
             ]);
-        } else {
-            cmd.args(["--merge-output-format", "mp4"]);
         }
 
         cmd.arg("-o")
