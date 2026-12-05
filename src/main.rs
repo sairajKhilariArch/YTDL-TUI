@@ -244,12 +244,17 @@ fn ensure_ytdlp_exists() -> PathBuf {
 }
 
 fn is_in_path(cmd: &str) -> bool {
-    Command::new(cmd)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
+    let file = if cfg!(target_os = "windows") {
+        format!("{}.exe", cmd)
+    } else {
+        cmd.to_string()
+    };
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(&file))
+                .any(|candidate| candidate.is_file())
+        })
         .unwrap_or(false)
 }
 
