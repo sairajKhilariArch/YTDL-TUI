@@ -1,273 +1,778 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="crimson">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0b0e">
-  <meta name="description" content="YTDL-TUI — a Rust-powered terminal interface for downloading videos and playlists.">
+  <meta name="theme-color" content="#08080b">
+  <meta name="description" content="YTDL-TUI — a Rust terminal interface for downloading videos, playlists and channels, with a queue, history, watch list and live statistics.">
   <title>YTDL-TUI — Download at terminal speed</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    :root{--bg:#0b0b0e;--panel:#111116;--panel2:#17171e;--text:#f4f2f2;--muted:#a09da7;--red:#ff454f;--red2:#ff6a72;--line:#292831;--green:#7ce0ad;--mono:"DM Mono",monospace;--sans:"Space Grotesk",system-ui,sans-serif}
-    *{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:88px}body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);overflow-x:hidden}
-    body:before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.15;z-index:-1;background-image:linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px);background-size:48px 48px;mask-image:linear-gradient(to bottom,black,transparent 80%)}
-    a{color:inherit;text-decoration:none}.wrap{width:min(1120px,calc(100% - 40px));margin:auto}.nav{height:76px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,.07);position:sticky;top:0;background:rgba(11,11,14,.84);backdrop-filter:blur(16px);z-index:10}
-    .brand{display:flex;gap:11px;align-items:center;font-weight:700;letter-spacing:-.04em}.brand-icon{width:34px;height:34px;border-radius:10px;background:var(--red);display:grid;place-items:center;color:#12090a;font-family:var(--mono);font-weight:bold;box-shadow:0 0 24px #ff454f35}.brand span:last-child{font-size:17px}.brand em{font-style:normal;color:var(--red)}
-    .navlinks{display:flex;align-items:center;gap:28px;color:var(--muted);font-size:13px}.navlinks a:hover{color:white}.navcta{padding:10px 15px;border:1px solid #45414b;border-radius:8px;color:white!important}
-    .version-chip{font:10px var(--mono)!important;color:#ff9ba0!important;border:1px solid #4b2b31;background:#241419;border-radius:99px;padding:6px 10px;letter-spacing:.05em;white-space:nowrap}.version-chip:hover{color:#fff!important;border-color:var(--red)}
-    .hero{padding:100px 0 76px;position:relative}.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:54px;align-items:center}.eyebrow{display:inline-flex;align-items:center;gap:9px;border:1px solid #3b292d;background:#1b1115;color:#ff9ba0;padding:8px 11px;border-radius:99px;font:11px var(--mono);letter-spacing:.08em;text-transform:uppercase}.pulse{width:7px;height:7px;background:var(--red);border-radius:50%;box-shadow:0 0 12px var(--red);animation:pulse 1.8s infinite}
-    @keyframes pulse{50%{opacity:.35;box-shadow:0 0 2px var(--red)}}h1{font-size:clamp(46px,6.4vw,76px);line-height:.99;letter-spacing:-.075em;margin:25px 0 22px;font-weight:700}h1 .accent{color:var(--red)}.hero p{font-size:17px;line-height:1.75;color:var(--muted);max-width:510px;margin:0}.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:30px}.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:14px 18px;border-radius:9px;font-weight:600;font-size:13px;transition:transform .2s,background .2s,border-color .2s}.btn:hover{transform:translateY(-2px)}.btn-primary{background:var(--red);color:#18090a;box-shadow:0 8px 28px #ff454f24}.btn-primary:hover{background:var(--red2)}.btn-secondary{border:1px solid #3b3943;background:#15151b}.btn-secondary:hover{border-color:#77717e}.micro{font:11px var(--mono);color:#77737f;margin-top:18px}
-    .terminal-wrap{position:relative;animation:float 6s ease-in-out infinite}.terminal-wrap:before{content:"";position:absolute;inset:12% -10%;background:#ff35401a;filter:blur(70px);z-index:-1}.terminal{background:#101014;border:1px solid #39353e;border-radius:13px;overflow:hidden;box-shadow:0 28px 80px #0009;transform:perspective(1000px) rotateY(-4deg) rotateX(2deg)}.termbar{height:43px;background:#19181e;border-bottom:1px solid #302d36;display:flex;align-items:center;padding:0 14px;gap:7px}.dot{width:8px;height:8px;border-radius:50%;background:#59545e}.dot:first-child{background:#ff625c}.dot:nth-child(2){background:#ffbd44}.dot:nth-child(3){background:#39c978}.termname{font:10px var(--mono);color:#8d8792;margin:auto}.termbody{padding:23px 20px 21px;font:11px/1.9 var(--mono);color:#b9b4c0;min-height:318px}.term-line{white-space:nowrap}.prompt{color:var(--red)}.term-title{color:#fff;font-weight:bold;font-size:12px}.term-muted{color:#77727e}.term-green{color:var(--green)}.term-red{color:#ff7b83}.term-select{background:#302026;color:#fff;padding:3px 7px;border-radius:3px}.progress{height:5px;background:#302a32;border-radius:5px;margin:5px 0 8px;overflow:hidden}.progress span{display:block;height:100%;width:72%;background:var(--red);border-radius:5px;animation:load 3.5s ease-in-out infinite alternate}@keyframes load{from{width:36%}to{width:88%}}@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
-    .stats{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-top:18px}.stat{padding:20px 12px;text-align:center}.stat strong{display:block;font-size:15px;letter-spacing:-.03em}.stat span{display:block;color:var(--muted);font:10px var(--mono);margin-top:6px;text-transform:uppercase;letter-spacing:.06em}
-    section{padding:82px 0}.section-head{max-width:640px;margin-bottom:34px}.kicker{font:11px var(--mono);color:var(--red);text-transform:uppercase;letter-spacing:.16em}.section-head h2{font-size:clamp(30px,4vw,45px);letter-spacing:-.06em;line-height:1.08;margin:13px 0}.section-head p{color:var(--muted);line-height:1.7;margin:0}.features{display:grid;grid-template-columns:repeat(3,1fr);gap:13px}.feature{border:1px solid var(--line);background:linear-gradient(145deg,#15151b,#0f0f13);border-radius:12px;padding:23px;min-height:178px;transition:border-color .25s,transform .25s}.feature:hover{border-color:#684047;transform:translateY(-4px)}.feature-icon{width:37px;height:37px;border-radius:9px;display:grid;place-items:center;background:#29171c;color:var(--red);font-size:18px;margin-bottom:18px}.feature h3{font-size:16px;margin:0 0 9px;letter-spacing:-.03em}.feature p{font-size:13px;line-height:1.7;color:var(--muted);margin:0}
+    :root{
+      --bg:#08080b;--panel:#0f0f14;--panel2:#14141b;--text:#f6f4f4;--muted:#a5a1ad;
+      --line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.16);
+      --accent:#ff454f;--accent-text:#ff9ba0;--accent-soft:rgba(255,69,79,.14);--ok:#7ce0ad;
+      --mono:"DM Mono",ui-monospace,monospace;--sans:"Space Grotesk",system-ui,sans-serif;
+    }
+    html[data-theme="ocean"]{--accent:#38a8ff;--accent-text:#9ad4ff;--accent-soft:rgba(56,168,255,.14)}
+    html[data-theme="forest"]{--accent:#4fd18b;--accent-text:#a5f0c8;--accent-soft:rgba(79,209,139,.14)}
+    html[data-theme="amber"]{--accent:#ffb02e;--accent-text:#ffd591;--accent-soft:rgba(255,176,46,.14)}
+    html[data-theme="mono"]{--accent:#e9e7ee;--accent-text:#ffffff;--accent-soft:rgba(233,231,238,.12)}
+    *{box-sizing:border-box}
+    html{scroll-behavior:smooth;scroll-padding-top:92px}
+    body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+    a{color:inherit;text-decoration:none}
+    ::selection{background:var(--accent);color:#0a0a0d}
+    .wrap{width:min(1160px,calc(100% - 40px));margin:auto}
+    .fx{position:fixed;inset:0;pointer-events:none;z-index:0;background-image:linear-gradient(rgba(255,255,255,.032) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.032) 1px,transparent 1px);background-size:54px 54px;-webkit-mask-image:radial-gradient(ellipse 90% 65% at 50% 0%,#000,transparent 78%);mask-image:radial-gradient(ellipse 90% 65% at 50% 0%,#000,transparent 78%);opacity:.75}
+    .fx:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(to bottom,rgba(255,255,255,.03) 0 1px,transparent 1px 4px);opacity:.5}
+    header,main,footer{position:relative;z-index:1}
 
+    .nav{height:76px;display:flex;align-items:center;border-bottom:1px solid rgba(255,255,255,.07);position:sticky;top:0;background:rgba(8,8,11,.82);backdrop-filter:blur(18px);z-index:20}
+    .nav-in{display:flex;align-items:center;justify-content:space-between;gap:20px}
+    .brand{display:flex;gap:11px;align-items:center;font-weight:700;letter-spacing:-.04em;font-size:17px}
+    .brand-icon{width:34px;height:34px;border-radius:10px;background:var(--accent);display:grid;place-items:center;color:#0b0708;font-family:var(--mono);font-weight:700;font-size:12px;box-shadow:0 0 26px var(--accent-soft);transition:background .3s}
+    .brand em{font-style:normal;color:var(--accent);transition:color .3s}
+    .navlinks{display:flex;align-items:center;gap:24px;color:var(--muted);font-size:13px}
+    .navlinks a:hover{color:#fff}
+    .version-chip{font:10px var(--mono);color:var(--accent-text);border:1px solid var(--line2);background:var(--accent-soft);border-radius:99px;padding:6px 10px;letter-spacing:.05em;white-space:nowrap}
+    .version-chip:hover{color:#fff;border-color:var(--accent)}
+    .navcta{padding:10px 15px;border:1px solid #45414b;border-radius:8px;color:#fff}
+    .navcta:hover{border-color:var(--accent)}
+    .themes{display:flex;gap:7px;align-items:center;padding-right:4px}
+    .swatch{width:15px;height:15px;border-radius:50%;border:1px solid rgba(255,255,255,.25);cursor:pointer;padding:0;transition:transform .2s,box-shadow .2s}
+    .swatch:hover{transform:scale(1.18)}
+    .swatch[aria-pressed="true"]{box-shadow:0 0 0 2px var(--bg),0 0 0 3px currentColor}
+    .swatch.crimson{background:#ff454f;color:#ff454f}.swatch.ocean{background:#38a8ff;color:#38a8ff}.swatch.forest{background:#4fd18b;color:#4fd18b}.swatch.amber{background:#ffb02e;color:#ffb02e}.swatch.mono{background:#e9e7ee;color:#e9e7ee}
 
-    .release-list{display:grid;gap:14px}
-    .release-group{border:1px solid var(--line);background:linear-gradient(145deg,#15151b,#0f0f13);border-radius:12px;overflow:hidden}
-    .release-group-head{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:17px 19px;background:#17171d;border-bottom:1px solid var(--line)}
-    .release-group-head h3{font-size:16px;margin:0 0 4px}.release-group-head p{font:10px var(--mono);color:var(--muted);margin:0}
-    .latest-pill{font:10px var(--mono);color:#ff9ba0;border:1px solid #593039;background:#29171c;border-radius:99px;padding:6px 9px;white-space:nowrap}
+    .hero{padding:92px 0 44px;position:relative}
+    .hero-grid{display:grid;grid-template-columns:1.02fr .98fr;gap:52px;align-items:center}
+    .eyebrow{display:inline-flex;align-items:center;gap:9px;border:1px solid var(--line2);background:var(--accent-soft);color:var(--accent-text);padding:8px 12px;border-radius:99px;font:10.5px var(--mono);letter-spacing:.1em;text-transform:uppercase}
+    .pulse{width:7px;height:7px;background:var(--accent);border-radius:50%;box-shadow:0 0 12px var(--accent);animation:pulse 1.9s infinite}
+    @keyframes pulse{50%{opacity:.3;box-shadow:0 0 2px var(--accent)}}
+    h1{font-size:clamp(44px,6.1vw,76px);line-height:.96;letter-spacing:-.06em;margin:24px 0 20px;font-weight:700}
+    h1 .accent{color:var(--accent);transition:color .3s}
+    .hero p{font-size:16.5px;line-height:1.75;color:var(--muted);max-width:520px;margin:0}
+    .actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:28px}
+    .btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:14px 19px;border-radius:9px;font-weight:600;font-size:13px;transition:transform .2s,background .2s,border-color .2s}
+    .btn:hover{transform:translateY(-2px)}
+    .btn-primary{background:var(--accent);color:#0a0708;box-shadow:0 10px 30px var(--accent-soft)}
+    .btn-primary:hover{filter:brightness(1.12)}
+    .btn-secondary{border:1px solid #3b3943;background:#14141a}
+    .btn-secondary:hover{border-color:var(--accent)}
+    .micro{font:10.5px var(--mono);color:#7b7787;margin-top:16px;letter-spacing:.06em}
+
+    .terminal-wrap{position:relative;animation:float 7s ease-in-out infinite}
+    .terminal-wrap:before{content:"";position:absolute;inset:6% -12%;background:var(--accent-soft);filter:blur(80px);z-index:-1;transition:background .3s}
+    @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+    .terminal{background:#0b0b10;border:1px solid #34313c;border-radius:13px;overflow:hidden;box-shadow:0 30px 90px #000000b0;transform:perspective(1200px) rotateY(-3deg) rotateX(1.5deg)}
+    .termbar{height:42px;background:#16151b;border-bottom:1px solid #2b2833;display:flex;align-items:center;padding:0 13px;gap:7px}
+    .dot{width:8px;height:8px;border-radius:50%;background:#4d4854}
+    .dot:first-child{background:#ff625c}.dot:nth-child(2){background:#ffbd44}.dot:nth-child(3){background:#39c978}
+    .termname{font:10px var(--mono);color:#8d8792;margin-left:6px}
+    .replay{margin-left:auto;background:#1e1c24;border:1px solid #3a3642;color:#c9c4d0;border-radius:6px;padding:5px 9px;font:10px var(--mono);cursor:pointer}
+    .replay:hover{border-color:var(--accent);color:#fff}
+    .term-body{font:11.5px/1.9 var(--mono);color:#bdb8c6;padding:17px 18px 16px;height:332px;overflow:hidden}
+    .tl{white-space:pre-wrap;overflow-wrap:anywhere}
+    .c-mut{color:#7b7585}.c-acc{color:var(--accent)}.c-ok{color:var(--ok)}
+    .row-prog{display:flex;align-items:center;gap:8px;margin:3px 0}
+    .row-prog .state{color:var(--accent);width:10px;flex:none}
+    .row-prog .state.ok{color:var(--ok)}
+    .row-prog .pname{flex:none;width:104px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .row-prog .bar{flex:1;height:5px;background:#282631;border-radius:99px;overflow:hidden}
+    .row-prog .bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .16s linear}
+    .row-prog .pmeta{flex:none;width:132px;text-align:right;font-size:9.5px;color:#8b8595}
+    .caret{display:inline-block;width:7px;height:12px;background:var(--accent);translate:0 2px;animation:blink 1s steps(1) infinite}
+    @keyframes blink{50%{opacity:0}}
+    .term-status{font:9.5px var(--mono);color:#6f6a79;border-top:1px solid #23212b;padding:8px 18px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+
+    .specs{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-top:34px}
+    .spec{padding:22px 12px;text-align:center;border-right:1px solid var(--line)}
+    .spec:last-child{border-right:0}
+    .spec b{display:block;font:600 26px/1 var(--mono);letter-spacing:-.03em;color:var(--text)}
+    .spec span{display:block;color:var(--muted);font:9.5px var(--mono);margin-top:8px;text-transform:uppercase;letter-spacing:.09em}
+
+    section{padding:78px 0}
+    .section-head{max-width:660px;margin-bottom:32px}
+    .kicker{font:10.5px var(--mono);color:var(--accent);text-transform:uppercase;letter-spacing:.18em}
+    .section-head h2{font-size:clamp(29px,3.9vw,44px);letter-spacing:-.05em;line-height:1.08;margin:13px 0 12px}
+    .section-head p{color:var(--muted);line-height:1.72;margin:0;font-size:14.5px}
+
+    .features{display:grid;grid-template-columns:repeat(3,1fr);gap:13px}
+    .feature{position:relative;border:1px solid var(--line);background:linear-gradient(150deg,#14141b,#0c0c11);border-radius:12px;padding:22px;transition:border-color .25s,transform .25s,background .25s}
+    .feature:hover{border-color:var(--accent);transform:translateY(-4px)}
+    .feature .fi{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-size:16px;margin-bottom:16px;transition:background .3s,color .3s}
+    .feature h3{font-size:15.5px;margin:0 0 8px;letter-spacing:-.02em}
+    .feature p{font-size:12.7px;line-height:1.7;color:var(--muted);margin:0}
+    .feature .tag{position:absolute;top:18px;right:18px;font:9px var(--mono);color:#6f6a79;letter-spacing:.1em}
+
+    .keys{display:grid;grid-template-columns:1fr 1.15fr;gap:36px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:clamp(22px,4vw,36px);background:radial-gradient(ellipse at 0% 0%,var(--accent-soft),transparent 55%),#0d0d12}
+    .keys h2{font-size:clamp(24px,3vw,34px);letter-spacing:-.05em;margin:0 0 12px}
+    .keys p{color:var(--muted);font-size:13.5px;line-height:1.75;margin:0}
+    .keygrid{display:grid;grid-template-columns:repeat(5,1fr);gap:9px}
+    .keycard{border:1px solid var(--line);background:#101016;border-radius:10px;padding:13px 8px;text-align:center;transition:border-color .2s,transform .2s,background .2s}
+    .keycard kbd{display:block;font:600 14px var(--mono);color:#fff;margin-bottom:7px}
+    .keycard span{font:9px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.07em}
+    .keycard.hit{border-color:var(--accent);background:var(--accent-soft);transform:translateY(-4px)}
+    .keys-note{grid-column:1/-1;font:10.5px var(--mono);color:#77727f;margin-top:4px}
+    .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);background:#15151c;border:1px solid var(--accent);color:#fff;font:11px var(--mono);padding:11px 15px;border-radius:10px;opacity:0;pointer-events:none;transition:.25s;z-index:40;max-width:calc(100% - 40px);text-align:center}
+    .toast.show{opacity:1;transform:translate(-50%,0)}
+
+    .tabs{display:flex;gap:8px;margin-bottom:18px}
+    .tab{background:#101016;border:1px solid var(--line);color:var(--muted);border-radius:8px;padding:9px 14px;font:11px var(--mono);cursor:pointer;letter-spacing:.05em}
+    .tab[aria-selected="true"]{color:#fff;border-color:var(--accent);background:var(--accent-soft)}
+    .fmt-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+    .fmt-grid[hidden]{display:none}
+    .fmt{border:1px solid var(--line);background:linear-gradient(150deg,#14141b,#0c0c11);border-radius:12px;padding:20px}
+    .fmt h3{margin:0 0 4px;font-size:16px;letter-spacing:-.02em}
+    .fmt .kind{font:9.5px var(--mono);color:#6f6a79;letter-spacing:.1em;text-transform:uppercase}
+    .fmt ul{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:7px}
+    .fmt li{display:flex;justify-content:space-between;gap:10px;font:11px var(--mono);color:var(--muted);border-bottom:1px dashed rgba(255,255,255,.07);padding-bottom:7px}
+    .fmt li:last-child{border-bottom:0;padding-bottom:0}
+    .fmt li b{color:#e7e4ea;font-weight:500}
+    .fmt-note{font:10.5px var(--mono);color:#77727f;margin-top:14px}
+
+    .download-toolbar{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:18px;padding:15px 17px;border:1px solid var(--line);background:#0f0f15;border-radius:10px;flex-wrap:wrap}
+    .release-meta{font:11px var(--mono);color:var(--muted);line-height:1.8}
+    .release-meta strong{color:var(--text);font-weight:500}
+    .release-list{display:grid;gap:13px}
+    .release-group{border:1px solid var(--line);background:linear-gradient(150deg,#14141b,#0c0c11);border-radius:12px;overflow:hidden}
+    .release-group-head{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 18px;background:#13131a;border-bottom:1px solid var(--line)}
+    .release-group-head h3{font-size:15px;margin:0 0 4px}
+    .release-group-head p{font:10px var(--mono);color:var(--muted);margin:0}
+    .latest-pill{font:9px var(--mono);color:var(--accent-text);border:1px solid var(--line2);background:var(--accent-soft);border-radius:99px;padding:6px 9px;white-space:nowrap;letter-spacing:.09em}
     .asset-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:14px}
-    .asset-item{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:13px;border:1px solid #302d36;background:#111116;border-radius:9px;min-width:0}
-    .asset-name{min-width:0}.asset-name strong{display:block;font-size:12px;overflow-wrap:anywhere}.asset-name span{display:block;color:var(--muted);font:10px var(--mono);margin-top:5px}
-    .asset-download{flex-shrink:0;background:var(--red);color:#18090a;border-radius:7px;padding:9px 11px;font-size:11px;font-weight:700;white-space:nowrap}.asset-download:hover{background:var(--red2)}
+    .asset-item{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:13px;border:1px solid #2e2b36;background:#0e0e13;border-radius:9px;min-width:0}
+    .asset-name{min-width:0}
+    .asset-name strong{display:block;font-size:12px;overflow-wrap:anywhere}
+    .asset-name span{display:block;color:var(--muted);font:10px var(--mono);margin-top:5px}
+    .asset-download{flex-shrink:0;background:var(--accent);color:#0a0708;border-radius:7px;padding:9px 11px;font-size:11px;font-weight:700;white-space:nowrap}
+    .asset-download:hover{filter:brightness(1.12)}
     .release-empty{padding:16px;color:var(--muted);font-size:12px;line-height:1.7}
-    @media(max-width:560px){.asset-list{grid-template-columns:1fr}.release-group-head{padding:14px}}
+    .download-note{margin-top:14px;border:1px solid var(--line);border-radius:9px;padding:13px 15px;color:var(--muted);font-size:12px;line-height:1.65}
+    .download-note strong{color:var(--accent-text)}
+    .download-status{font:11px var(--mono);color:var(--muted);margin-top:14px;line-height:1.7}
+    .download-status a{color:var(--accent-text);text-decoration:underline}
 
-    .download-toolbar{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:18px;padding:15px 17px;border:1px solid var(--line);background:#111116;border-radius:10px}
-    .release-meta{font:11px var(--mono);color:var(--muted);line-height:1.8}.release-meta strong{color:#f4f2f2;font-weight:500}
-    .download-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:13px}
-    .download-card{border:1px solid var(--line);background:linear-gradient(145deg,#15151b,#0f0f13);border-radius:12px;padding:21px;display:flex;flex-direction:column;min-height:205px;transition:border-color .2s,transform .2s}
-    .download-card:hover{border-color:#684047;transform:translateY(-3px)}
-    .download-top{display:flex;align-items:center;gap:12px;margin-bottom:15px}.os-icon{width:42px;height:42px;border-radius:10px;display:grid;place-items:center;background:#292027;color:#ff858c;font-size:20px}
-    .download-card h3{font-size:16px;margin:0 0 4px}.download-card .filetype{font:10px var(--mono);color:var(--muted)}
-    .download-card p{font-size:12px;line-height:1.65;color:var(--muted);margin:0 0 18px;flex:1}
-    .download-btn{display:flex;align-items:center;justify-content:center;gap:8px;background:#ff454f;color:#18090a;border-radius:8px;padding:11px 12px;font-size:12px;font-weight:700}
-    .download-btn:hover{background:#ff6a72}.download-btn.secondary{background:#201d25;color:#f4f2f2;border:1px solid #3b3741}.download-btn.secondary:hover{border-color:var(--red)}
-    .download-status{font:11px var(--mono);color:var(--muted);margin-top:15px;line-height:1.7}.download-status a{color:#ff8b92;text-decoration:underline}
-    .download-note{margin-top:15px;border:1px solid #393038;border-radius:9px;padding:13px 15px;color:var(--muted);font-size:12px;line-height:1.65}.download-note strong{color:#ff9ba0}
+    .workflow{display:grid;grid-template-columns:.8fr 1.2fr;gap:48px;align-items:start}
+    .steps{display:grid}
+    .step{display:grid;grid-template-columns:38px 1fr;gap:15px;padding:18px 0;border-bottom:1px solid var(--line)}
+    .step:first-child{padding-top:0}
+    .stepnum{width:30px;height:30px;display:grid;place-items:center;border:1px solid var(--line2);border-radius:8px;color:var(--accent);font:11px var(--mono)}
+    .step h3{font-size:14.5px;margin:2px 0 6px}
+    .step p{font-size:12.7px;color:var(--muted);line-height:1.65;margin:0}
 
-    .workflow{display:grid;grid-template-columns:.85fr 1.15fr;gap:50px;align-items:start}.steps{display:grid;gap:0}.step{display:grid;grid-template-columns:38px 1fr;gap:15px;padding:19px 0;border-bottom:1px solid var(--line)}.stepnum{width:31px;height:31px;display:grid;place-items:center;border:1px solid #4a3036;border-radius:8px;color:var(--red);font:12px var(--mono)}.step h3{font-size:15px;margin:1px 0 7px}.step p{font-size:13px;color:var(--muted);line-height:1.65;margin:0}.codebox{background:#101014;border:1px solid var(--line);border-radius:12px;overflow:hidden}.codehead{padding:14px 17px;display:flex;justify-content:space-between;align-items:center;background:#17171d;border-bottom:1px solid var(--line);font:11px var(--mono);color:#aaa4b0}.copy{background:#27242d;border:1px solid #3b3741;color:#eee;border-radius:6px;padding:7px 10px;font:10px var(--mono);cursor:pointer}.copy:hover{border-color:var(--red)}pre{margin:0;padding:20px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/2 var(--mono);color:#d6d0dc}.code-comment{color:#7d7784}.code-command{color:#ff8a91}.note{margin:0 20px 20px;padding:12px;border:1px solid #393038;border-radius:8px;color:#b7aeb8;font-size:12px;line-height:1.6}.note b{color:#ff9ba0}
-    .cta-panel{border:1px solid #503139;border-radius:16px;padding:clamp(25px,5vw,48px);background:radial-gradient(ellipse at 100% 0%,#7c202b33,transparent 45%),linear-gradient(135deg,#191116,#111116 65%);display:flex;align-items:center;justify-content:space-between;gap:30px}.cta-panel h2{font-size:clamp(27px,4vw,42px);letter-spacing:-.06em;margin:10px 0}.cta-panel p{color:var(--muted);line-height:1.7;margin:0;max-width:540px;font-size:14px}.cta-actions{display:flex;flex-direction:column;gap:10px;min-width:180px}.license{font-size:12px;color:#88828e;line-height:1.7;margin-top:18px}
-    footer{border-top:1px solid var(--line);padding:24px 0 34px;color:#77727e;font-size:11px}.footer-inner{display:flex;justify-content:space-between;gap:18px;align-items:center}.footer-links{display:flex;gap:20px}.footer-links a:hover{color:white}.reveal{opacity:0;transform:translateY(18px);transition:opacity .7s,transform .7s}.reveal.visible{opacity:1;transform:none}
-    @media(max-width:850px){.hero-grid,.workflow{grid-template-columns:1fr;gap:40px}.hero{padding-top:70px}.terminal{transform:none;max-width:620px}.terminal-wrap{max-width:620px}.features{grid-template-columns:repeat(2,1fr)}.cta-panel{align-items:flex-start;flex-direction:column}.cta-actions{flex-direction:row;flex-wrap:wrap}.cta-actions .btn{min-width:160px}}
-    @media(max-width:560px){.wrap{width:min(100% - 28px,1120px)}.nav{height:65px}.navlinks{gap:13px;font-size:12px}.navlinks a:not(.navcta){display:none}.navcta{padding:9px 11px}.hero{padding:56px 0 50px}h1{font-size:50px}.hero p{font-size:15px}.termbody{padding:17px 12px;font-size:9px;min-height:285px}.features{grid-template-columns:1fr}.feature{min-height:0}section{padding:62px 0}.stats{margin-top:10px}.stat{padding:17px 5px}.stat strong{font-size:13px}.stat span{font-size:9px}.footer-inner{align-items:flex-start;flex-direction:column}.footer-links{flex-wrap:wrap}.actions .btn{flex:1}.cta-actions{width:100%}.cta-actions .btn{flex:1}}
-    @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;scroll-behavior:auto!important;transition:none!important}.reveal{opacity:1;transform:none}}
+    .codebox{background:#0b0b10;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:26px}
+    .codehead{padding:13px 16px;display:flex;justify-content:space-between;align-items:center;background:#13131a;border-bottom:1px solid var(--line);font:10.5px var(--mono);color:#a9a3b0;letter-spacing:.06em}
+    .copy{background:#221f29;border:1px solid #3b3741;color:#eee;border-radius:6px;padding:7px 10px;font:10px var(--mono);cursor:pointer}
+    .copy:hover{border-color:var(--accent)}
+    pre{margin:0;padding:19px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/2 var(--mono);color:#d6d0dc}
+    .code-comment{color:#79737f}
+    .code-command{color:var(--accent-text)}
+    .note{margin:0 19px 19px;padding:12px;border:1px solid var(--line);border-radius:8px;color:#b3acb7;font-size:12px;line-height:1.6}
+    .note b{color:var(--accent-text)}
+
+    .cta-panel{border:1px solid var(--line2);border-radius:16px;padding:clamp(24px,5vw,46px);background:radial-gradient(ellipse at 100% 0%,var(--accent-soft),transparent 48%),linear-gradient(135deg,#121218,#0c0c11 65%);display:flex;align-items:center;justify-content:space-between;gap:30px}
+    .cta-panel h2{font-size:clamp(26px,3.8vw,40px);letter-spacing:-.05em;margin:10px 0}
+    .cta-panel p{color:var(--muted);line-height:1.7;margin:0;max-width:520px;font-size:13.5px}
+    .cta-actions{display:flex;flex-direction:column;gap:10px;min-width:186px}
+    .license{font-size:11.5px;color:#827c8a;line-height:1.7;margin-top:16px}
+    .license a{color:var(--accent-text);text-decoration:underline}
+
+    footer{border-top:1px solid var(--line);padding:24px 0 34px;color:#77727e;font-size:11px}
+    .footer-inner{display:flex;justify-content:space-between;gap:18px;align-items:center;flex-wrap:wrap}
+    .footer-links{display:flex;gap:20px}
+    .footer-links a:hover{color:#fff}
+    .reveal{opacity:0;transform:translateY(16px);transition:opacity .7s,transform .7s}
+    .reveal.visible{opacity:1;transform:none}
+
+    @media(max-width:1000px){
+      .navlinks a:not(.navcta):not(.version-chip){display:none}
+    }
+    @media(max-width:880px){
+      .hero-grid,.workflow,.keys{grid-template-columns:1fr;gap:34px}
+      .hero{padding-top:64px}
+      .terminal{transform:none}
+      .features,.fmt-grid{grid-template-columns:repeat(2,1fr)}
+      .cta-panel{align-items:flex-start;flex-direction:column}
+      .cta-actions{flex-direction:row;flex-wrap:wrap}
+      .specs{grid-template-columns:repeat(3,1fr)}
+      .spec:nth-child(3n){border-right:0}
+    }
+    @media(max-width:560px){
+      .wrap{width:min(100% - 26px,1160px)}
+      .nav{height:64px}.brand span:last-child,.themes{display:none}
+      h1{font-size:44px}
+      .term-body{font-size:9px;height:290px;padding:13px 11px}
+      .row-prog .pname{width:70px}.row-prog .pmeta{width:96px}
+      .features,.fmt-grid{grid-template-columns:1fr}
+      .specs{grid-template-columns:repeat(2,1fr)}
+      .spec{border-right:0}
+      .keygrid{grid-template-columns:repeat(3,1fr)}
+      .asset-list{grid-template-columns:1fr}
+      section{padding:58px 0}
+      .actions .btn{flex:1}
+      .cta-actions{width:100%}.cta-actions .btn{flex:1}
+    }
+    @media(prefers-reduced-motion:reduce){
+      *,*:before,*:after{animation:none!important;scroll-behavior:auto!important;transition:none!important}
+      .reveal{opacity:1;transform:none}
+    }
   </style>
 </head>
 <body>
+  <div class="fx" aria-hidden="true"></div>
+
   <header class="nav">
-    <div class="wrap" style="display:flex;align-items:center;justify-content:space-between;width:min(1120px,calc(100% - 40px))">
+    <div class="wrap nav-in">
       <a class="brand" href="#top" aria-label="YTDL-TUI home"><span class="brand-icon">YT</span><span>YTDL<em>-TUI</em></span></a>
       <nav class="navlinks" aria-label="Main navigation">
-        <a href="#features">Features</a><a href="#downloads">Downloads</a><a href="#how-it-works">How it works</a><a href="#install">Install</a>
+        <a href="#features">Features</a>
+        <a href="#formats">Formats</a>
+        <a href="#downloads">Downloads</a>
+        <a href="#install">Install</a>
+        <div class="themes" role="group" aria-label="Theme">
+          <button class="swatch crimson" data-set-theme="crimson" aria-pressed="true" title="Crimson" aria-label="Crimson theme"></button>
+          <button class="swatch ocean" data-set-theme="ocean" aria-pressed="false" title="Ocean" aria-label="Ocean theme"></button>
+          <button class="swatch forest" data-set-theme="forest" aria-pressed="false" title="Forest" aria-label="Forest theme"></button>
+          <button class="swatch amber" data-set-theme="amber" aria-pressed="false" title="Amber" aria-label="Amber theme"></button>
+          <button class="swatch mono" data-set-theme="mono" aria-pressed="false" title="Mono" aria-label="Mono theme"></button>
+        </div>
         <a class="version-chip" data-app-version href="#downloads" title="Current release version">v14.3.9</a>
-        <a class="navcta" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">View on GitHub ↗</a>
+        <a class="navcta" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">GitHub ↗</a>
       </nav>
     </div>
   </header>
+
   <main id="top">
     <div class="wrap hero">
       <div class="hero-grid">
         <div class="reveal">
-          <div class="eyebrow"><span class="pulse"></span> BUILT WITH RUST · TERMINAL FIRST</div>
+          <div class="eyebrow"><span class="pulse"></span> Rust · Ratatui · v14</div>
           <h1>Your videos.<br>Your terminal.<br><span class="accent">Your control.</span></h1>
-          <p>A focused terminal interface for downloading videos and playlists. Choose what you want, tune the output, and follow every download without leaving your terminal.</p>
+          <p>An interactive terminal app for downloading videos, playlists and channels. Pick what you want, tune the output, then watch every job, size and speed live — without leaving the keyboard.</p>
           <div class="actions">
             <a class="btn btn-primary" href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">↓ Get the latest release</a>
-            <a class="btn btn-secondary" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">⌘ Explore source code</a>
+            <a class="btn btn-secondary" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">Explore source ↗</a>
           </div>
-          <div class="micro">RUST POWERED&nbsp; / &nbsp;KEYBOARD FRIENDLY&nbsp; / &nbsp;NO CLUTTER</div>
+          <div class="micro">11 STEPS · 7 CONTAINERS · 5 THEMES · KEYBOARD FIRST</div>
         </div>
-        <div class="terminal-wrap reveal" aria-label="Illustrative terminal preview">
+
+        <div class="terminal-wrap reveal" aria-label="Animated preview of a YTDL-TUI session">
           <div class="terminal">
-            <div class="termbar"><i class="dot"></i><i class="dot"></i><i class="dot"></i><span class="termname">ytdl-tui — session</span></div>
-            <div class="termbody">
-              <div class="term-line term-muted">┌──────────────────────────────────────────┐</div>
-              <div class="term-line term-title">│ &nbsp; YTDL-TUI <span class="term-red">/</span> MEDIA DOWNLOADER &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; │</div>
-              <div class="term-line term-muted">└──────────────────────────────────────────┘</div>
-              <br>
-              <div class="term-line"><span class="prompt">›</span> Paste a video or playlist URL</div>
-              <div class="term-line term-green">  youtube.com/watch?v=example...</div><br>
-              <div class="term-line term-muted">  SELECT DOWNLOAD TYPE</div>
-              <div class="term-line term-select">  ❯ Video · MP4</div>
-              <div class="term-line">    Audio only · MP3</div>
-              <div class="term-line">    Playlist · Select items</div><br>
-              <div class="term-line"> <span class="term-green">●</span> Downloading selected media...</div>
-              <div class="progress"><span></span></div>
-              <div class="term-line">  <span class="term-green">72%</span> ━━━━━━━━━━━━━░░░░░ &nbsp; <span class="term-muted">LIVE</span></div>
-              <div class="term-line term-muted">  Progress preview · illustrative UI</div>
+            <div class="termbar">
+              <i class="dot"></i><i class="dot"></i><i class="dot"></i>
+              <span class="termname">ytdl-tui — queue</span>
+              <button class="replay" id="replayDemo" type="button" aria-label="Replay the demo">replay ⟳</button>
             </div>
+            <div class="term-body" id="termBody"></div>
+            <div class="term-status"><span id="termSession">queue · 0 running (max 3)</span><span>illustrative preview</span></div>
           </div>
         </div>
       </div>
-      <div class="stats reveal">
-        <div class="stat"><strong>Rust</strong><span>Core language</span></div>
-        <div class="stat"><strong>Video + Audio</strong><span>Choose your output</span></div>
-        <div class="stat"><strong>Playlist ready</strong><span>Batch selection</span></div>
+
+      <div class="specs reveal">
+        <div class="spec"><b data-count="11">11</b><span>Wizard steps</span></div>
+        <div class="spec"><b data-count="7">7</b><span>Containers</span></div>
+        <div class="spec"><b data-count="5">5</b><span>Themes</span></div>
+        <div class="spec"><b data-count="6">6</b><span>Parallel jobs</span></div>
+        <div class="spec"><b data-count="500">500</b><span>History rows</span></div>
       </div>
     </div>
 
     <section id="features">
       <div class="wrap">
-        <div class="section-head reveal"><div class="kicker">01 / Features</div><h2>Powerful where it matters.</h2><p>A practical workflow for choosing media and managing downloads, wrapped in an interactive terminal interface.</p></div>
+        <div class="section-head reveal">
+          <div class="kicker">01 / Features</div>
+          <h2>Built for people who live in a shell.</h2>
+          <p>Everything the download needs — format, folder layout, queue control, history, watch list and numbers — is one keypress away.</p>
+        </div>
         <div class="features">
-          <article class="feature reveal"><div class="feature-icon">⌘</div><h3>Interactive terminal UI</h3><p>Navigate a purpose-built interface powered by Ratatui and Crossterm.</p></article>
-          <article class="feature reveal"><div class="feature-icon">▤</div><h3>Playlist selection</h3><p>Select individual videos in a batch or download an entire playlist.</p></article>
-          <article class="feature reveal"><div class="feature-icon">⇩</div><h3>Video or audio</h3><p>Save MP4, MKV or WebM video, or MP3, M4A, FLAC and Opus audio, with codec and quality control.</p></article>
-          <article class="feature reveal"><div class="feature-icon">◷</div><h3>Live progress</h3><p>Track download progress with a progress bar and live console log stream.</p></article>
-          <article class="feature reveal"><div class="feature-icon">▧</div><h3>Organized files</h3><p>Customize folder structures by playlist, uploader, upload year, or a custom name.</p></article>
-          <article class="feature reveal"><div class="feature-icon">CC</div><h3>Subtitles & chapters</h3><p>Use subtitle and chapter embedding options when preparing downloaded media.</p></article>
+          <article class="feature reveal"><span class="tag">QUEUE</span><div class="fi">⇅</div><h3>A queue you can steer</h3><p>Pause, resume, cancel, retry or reorder any job. Run up to six downloads at once, then dial the limit up or down with <b>+</b> / <b>−</b>.</p></article>
+          <article class="feature reveal"><span class="tag">HISTORY</span><div class="fi">◷</div><h3>History that remembers</h3><p>Every finished job is recorded with its path, format and time. Filter it, open the folder, or re-queue a failed download in one key.</p></article>
+          <article class="feature reveal"><span class="tag">FORMATS</span><div class="fi">▤</div><h3>Formats that fit</h3><p>MP4, MKV, WebM or audio-only MP3, M4A, FLAC and OPUS, with codec, resolution, bitrate and an estimated size before you commit.</p></article>
+          <article class="feature reveal"><span class="tag">PREFS</span><div class="fi">◑</div><h3>Profiles and themes</h3><p>Save a whole setup as a profile, set the default folder and quality, remap the five panel keys, and pick one of five colour themes.</p></article>
+          <article class="feature reveal"><span class="tag">WATCH</span><div class="fi">◎</div><h3>Watch list</h3><p>Follow channels and playlists. A check lists the newest uploads, reports what is new, and never downloads anything until you ask.</p></article>
+          <article class="feature reveal"><span class="tag">STATS</span><div class="fi">▮</div><h3>Live and lifetime stats</h3><p>Per-job percentage, speed, transferred size and ETA, plus session and lifetime totals for successful and failed downloads.</p></article>
         </div>
       </div>
     </section>
 
+    <section>
+      <div class="wrap">
+        <div class="keys reveal">
+          <div>
+            <div class="kicker">02 / Keyboard first</div>
+            <h2>Press a key. See the panel.</h2>
+            <p>No mouse required: <b>h</b>, <b>c</b>, <b>p</b>, <b>s</b> and <b>m</b> open their panels from any screen that is not a text field. Try it on this page — the same keys are listed below.</p>
+          </div>
+          <div class="keygrid">
+            <div class="keycard" data-panel="history"><kbd>h</kbd><span>History</span></div>
+            <div class="keycard" data-panel="cookies"><kbd>c</kbd><span>Cookies</span></div>
+            <div class="keycard" data-panel="prefs"><kbd>p</kbd><span>Prefs</span></div>
+            <div class="keycard" data-panel="stats"><kbd>s</kbd><span>Stats</span></div>
+            <div class="keycard" data-panel="watch"><kbd>m</kbd><span>Watch</span></div>
+          </div>
+          <div class="keys-note">In the app each key is remappable from Preferences — this page just borrows the defaults.</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="formats">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="kicker">03 / Formats</div>
+          <h2>Pick a container, then the details.</h2>
+          <p>The wizard only offers codecs the container can actually hold, and falls back to the best single file rather than failing because of a filter.</p>
+        </div>
+        <div class="reveal" data-tabs>
+          <div class="tabs" role="tablist" aria-label="Format type">
+            <button class="tab" data-tab="video" role="tab" aria-selected="true">Video</button>
+            <button class="tab" data-tab="audio" role="tab" aria-selected="false">Audio only</button>
+          </div>
+          <div class="fmt-grid" data-view="video">
+            <article class="fmt"><span class="kind">Container</span><h3>MP4</h3><ul><li><span>Video</span><b>H.264 · H.265 · AV1</b></li><li><span>Audio</span><b>AAC · MP3</b></li><li><span>Best for</span><b>Everyday playback</b></li></ul></article>
+            <article class="fmt"><span class="kind">Container</span><h3>MKV</h3><ul><li><span>Video</span><b>Anything</b></li><li><span>Audio</span><b>Anything</b></li><li><span>Best for</span><b>Archiving</b></li></ul></article>
+            <article class="fmt"><span class="kind">Container</span><h3>WebM</h3><ul><li><span>Video</span><b>VP9 · AV1</b></li><li><span>Audio</span><b>Opus · Vorbis</b></li><li><span>Best for</span><b>Open codecs</b></li></ul></article>
+          </div>
+          <div class="fmt-grid" data-view="audio" hidden>
+            <article class="fmt"><span class="kind">Audio</span><h3>MP3</h3><ul><li><span>Bitrate</span><b>Best · 320 · 256</b></li><li><span>Also</span><b>192 · 128 kbps</b></li><li><span>Best for</span><b>Anything, anywhere</b></li></ul></article>
+            <article class="fmt"><span class="kind">Audio</span><h3>M4A</h3><ul><li><span>Bitrate</span><b>Best · 320 · 256</b></li><li><span>Also</span><b>192 · 128 kbps</b></li><li><span>Best for</span><b>Apple players</b></li></ul></article>
+            <article class="fmt"><span class="kind">Audio</span><h3>FLAC / OPUS</h3><ul><li><span>FLAC</span><b>Lossless</b></li><li><span>OPUS</span><b>Low bitrate, clean</b></li><li><span>Best for</span><b>Collectors</b></li></ul></article>
+          </div>
+          <div class="fmt-note">Resolution can be the best available or capped at 2160p, 1440p, 1080p, 720p, 480p or 360p. Audio containers skip the codec steps and go straight to the bitrate.</div>
+        </div>
+      </div>
+    </section>
 
     <section id="downloads">
       <div class="wrap">
         <div class="section-head reveal">
-          <div class="kicker">02 / Downloads</div>
+          <div class="kicker">04 / Downloads</div>
           <h2>Get the build for your system.</h2>
-          <p>Choose a release version, then click Download beside an asset to download that application file directly. The list updates from your published GitHub releases.</p>
+          <p>Pick a release, then click Download beside an asset. The list is read straight from the published GitHub releases.</p>
         </div>
         <div class="download-toolbar reveal">
           <div class="release-meta"><strong id="releaseVersion"><span data-app-version>v14.3.9</span> · direct downloads</strong><br><span id="releaseDate">Looking for published builds</span></div>
           <a class="btn btn-secondary" href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">All releases ↗</a>
         </div>
         <div class="release-list" id="downloadGrid">
-          <article class="download-card">
-            <div class="download-top"><div class="os-icon">↓</div><div><h3>Release assets</h3><div class="filetype">GITHUB RELEASE</div></div></div>
-            <p>Open the latest release to see the available downloads for your system.</p>
-            <a class="download-btn" href="https://github.com/sairajKhilariArch/YTDL-TUI/releases/latest" target="_blank" rel="noreferrer">View latest release ↗</a>
+          <article class="release-group">
+            <div class="release-empty">Open the latest release to see the available downloads for your system.</div>
           </article>
         </div>
-        <div class="download-note"><strong>Android / APK:</strong> Android APK downloads appear only if you upload an actual <code>.apk</code> to a release. Choose the file that matches your system; a Windows or Linux binary will not install on Android.</div>
+        <div class="download-note"><strong>Heads up:</strong> only files actually attached to a release are listed — there is no Android build. Download the asset that matches your platform; a Windows binary will not run on Linux, and neither will work as an APK.</div>
         <div class="download-status" id="downloadStatus">If automatic asset detection is unavailable, use the <a href="https://github.com/sairajKhilariArch/YTDL-TUI/releases/latest" target="_blank" rel="noreferrer">latest release page</a>.</div>
       </div>
     </section>
 
     <section id="how-it-works">
       <div class="wrap workflow">
-        <div class="section-head reveal"><div class="kicker">02 / Workflow</div><h2>Less friction.<br>More control.</h2><p>Keep the process straightforward: get the build, launch the app, choose your media, and monitor the download.</p></div>
+        <div class="section-head reveal"><div class="kicker">05 / Workflow</div><h2>Less friction.<br>More control.</h2><p>From a link to a finished file in eleven steps, with a size estimate before anything starts.</p></div>
         <div class="steps">
-          <div class="step reveal"><div class="stepnum">01</div><div><h3>Get a build</h3><p>Open the Releases page and choose an available build for your platform.</p></div></div>
-          <div class="step reveal"><div class="stepnum">02</div><div><h3>Launch YTDL-TUI</h3><p>Follow the run instructions included with the release or repository documentation.</p></div></div>
-          <div class="step reveal"><div class="stepnum">03</div><div><h3>Choose your media</h3><p>Pick video or audio, select playlist items, and adjust available output options.</p></div></div>
-          <div class="step reveal"><div class="stepnum">04</div><div><h3>Watch the progress</h3><p>Follow the live progress bar and console output while your download runs.</p></div></div>
+          <div class="step reveal"><div class="stepnum">01</div><div><h3>Point it at something</h3><p>A video, a playlist, several comma-separated links, or a plain search term — the app fetches the list and lets you choose.</p></div></div>
+          <div class="step reveal"><div class="stepnum">02</div><div><h3>Shape the output</h3><p>Folder layout, filename prefix, subtitles and chapters, container, resolution or bitrate, and codecs.</p></div></div>
+          <div class="step reveal"><div class="stepnum">03</div><div><h3>Check the size</h3><p>Each item is measured with a simulated run, so the total is visible before the queue starts.</p></div></div>
+          <div class="step reveal"><div class="stepnum">04</div><div><h3>Watch and steer</h3><p>Live progress per job, a pause or cancel at any point, and a retry that picks up from the partial file.</p></div></div>
         </div>
       </div>
     </section>
 
     <section id="install">
       <div class="wrap">
-        <div class="section-head reveal"><div class="kicker">03 / Get started</div><h2>Ready when you are.</h2><p>Start with the project releases for ready-made builds, or inspect the source and build instructions on GitHub.</p></div>
+        <div class="section-head reveal"><div class="kicker">06 / Get started</div><h2>Ready when you are.</h2><p>Grab a release for a ready-made build, or clone the repository and run it from source. FFmpeg is the one thing you install yourself; <code>yt-dlp</code> is managed for you.</p></div>
         <div class="codebox reveal">
-          <div class="codehead"><span>TERMINAL · CLONE REPOSITORY</span><button class="copy" id="copyClone" type="button">Copy command</button></div>
+          <div class="codehead"><span>TERMINAL · CLONE AND RUN</span><button class="copy" id="copyClone" type="button">Copy command</button></div>
           <pre><span class="code-comment"># Get the source code</span>
 <span class="code-command">git clone https://github.com/sairajKhilariArch/YTDL-TUI.git</span>
 <span class="code-command">cd YTDL-TUI</span>
 
-<span class="code-comment"># Read the repository README for current build instructions</span></pre>
-          <div class="note"><b>Heads up:</b> Build and runtime requirements can change. Check the repository README and Releases page for the current platform-specific instructions.</div>
+<span class="code-comment"># Build and launch the interface</span>
+<span class="code-command">cargo run --release</span>
+
+<span class="code-comment"># FFmpeg is required; the app fetches its own yt-dlp copy</span>
+<span class="code-command">winget install Gyan.FFmpeg</span></pre>
+          <div class="note"><b>Before the first download:</b> make sure <code>ffmpeg -version</code> works. The app prints the <code>yt-dlp</code> and FFmpeg it is using at startup, so a missing piece is visible immediately.</div>
         </div>
-        <p class="license reveal">License note: the repository describes its license as source-available and non-modifiable for educational use. Review the <a href="https://github.com/sairajKhilariArch/YTDL-TUI/blob/main/LICENSE" style="color:#ff8b92;text-decoration:underline" target="_blank" rel="noreferrer">LICENSE</a> before reusing or redistributing the code.</p>
+        <p class="license reveal">The repository describes its license as source-available and non-modifiable for educational use. Review the <a href="https://github.com/sairajKhilariArch/YTDL-TUI/blob/main/LICENSE" target="_blank" rel="noreferrer">LICENSE</a> before reusing or redistributing the code.</p>
       </div>
     </section>
 
     <section>
       <div class="wrap">
         <div class="cta-panel reveal">
-          <div><div class="kicker">TAKE IT FOR A SPIN</div><h2>Meet your new terminal workflow.</h2><p>Explore the source, check the latest builds, and follow the project as it evolves.</p></div>
-          <div class="cta-actions"><a class="btn btn-primary" href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">View releases ↗</a><a class="btn btn-secondary" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">Open repository ↗</a></div>
+          <div><div class="kicker">Take it for a spin</div><h2>Meet your new terminal workflow.</h2><p>Explore the source, grab the latest build, and follow the project as it grows.</p></div>
+          <div class="cta-actions">
+            <a class="btn btn-primary" href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">View releases ↗</a>
+            <a class="btn btn-secondary" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">Open repository ↗</a>
+          </div>
         </div>
       </div>
     </section>
   </main>
-  <footer><div class="wrap footer-inner"><a class="brand" href="#top"><span class="brand-icon">YT</span><span>YTDL<em>-TUI</em></span></a><span>Built with Rust. Designed for the terminal.</span><div class="footer-links"><a href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">GitHub</a><a href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">Releases</a><a href="#top">Back to top ↑</a></div></div></footer>
-  <script>
-    const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add('visible');
-          observer.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.12 });
-    document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 
-    // Load release versions and point each Download button at the actual GitHub asset.
-    (async function loadReleaseDownloads() {
-      const repo = 'sairajKhilariArch/YTDL-TUI';
-      const releasesUrl = `https://api.github.com/repos/${repo}/releases?per_page=10`;
-      const releasePage = `https://github.com/${repo}/releases`;
-      const grid = document.getElementById('downloadGrid');
-      const version = document.getElementById('releaseVersion');
-      const date = document.getElementById('releaseDate');
-      const status = document.getElementById('downloadStatus');
-      const escapeHtml = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-      const classify = filename => {
-        const n = filename.toLowerCase();
-        if (n.endsWith('.apk')) return 'Android APK';
-        if (n.includes('windows') || n.endsWith('.exe') || n.includes('win64') || n.includes('win32') || n.endsWith('.msi')) return 'Windows application';
-        if (n.includes('ubuntu') || n.includes('linux') || n.endsWith('.appimage') || n.endsWith('.deb') || n.endsWith('.rpm')) return 'Linux application';
-        if (n.includes('macos') || n.includes('darwin') || n.endsWith('.dmg') || n.endsWith('.pkg')) return 'macOS application';
-        if (n.endsWith('.zip')) return 'ZIP package';
-        if (n.endsWith('.tar.gz') || n.endsWith('.tgz')) return 'TAR.GZ package';
-        return 'Release asset';
+  <footer>
+    <div class="wrap footer-inner">
+      <a class="brand" href="#top"><span class="brand-icon">YT</span><span>YTDL<em>-TUI</em></span></a>
+      <span>Built with Rust. Designed for the terminal.</span>
+      <div class="footer-links"><a href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">GitHub</a><a href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">Releases</a><a href="#top">Back to top ↑</a></div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      /* ---- themes, mirroring the app's five palettes ---- */
+      var themes = ['crimson', 'ocean', 'forest', 'amber', 'mono'];
+      var root = document.documentElement;
+      var swatches = Array.prototype.slice.call(document.querySelectorAll('[data-set-theme]'));
+      var saved = null;
+      try { saved = localStorage.getItem('ytdl-theme'); } catch (e) { saved = null; }
+
+      function setTheme(name) {
+        if (themes.indexOf(name) < 0) return;
+        root.setAttribute('data-theme', name);
+        try { localStorage.setItem('ytdl-theme', name); } catch (e) {}
+        swatches.forEach(function (button) {
+          button.setAttribute('aria-pressed', String(button.getAttribute('data-set-theme') === name));
+        });
+      }
+
+      swatches.forEach(function (button) {
+        button.addEventListener('click', function () { setTheme(button.getAttribute('data-set-theme')); });
+      });
+      setTheme(themes.indexOf(saved) >= 0 ? saved : 'crimson');
+
+      /* ---- the animated session ---- */
+      var body = document.getElementById('termBody');
+      var session = document.getElementById('termSession');
+      var replay = document.getElementById('replayDemo');
+      var sleep = function (ms) {
+        return new Promise(function (resolve) { setTimeout(resolve, ms); });
       };
-      const sizeLabel = bytes => bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
-      try {
-        const response = await fetch(releasesUrl, {headers:{'Accept':'application/vnd.github+json'}});
-        if (!response.ok) throw new Error('Release API unavailable');
-        const releases = await response.json();
-        if (!Array.isArray(releases) || releases.length === 0) {
-          version.textContent = 'No published releases found';
-          date.textContent = 'Check the repository for source code and build instructions';
-          grid.innerHTML = '<div class="release-group"><div class="release-empty">No published releases were found yet.</div></div>';
-          status.innerHTML = `Open <a href="${releasePage}" target="_blank" rel="noreferrer">GitHub Releases</a> to check availability.`;
+      var token = 0;
+      var restart = false;
+      var started = false;
+
+      function line(html) {
+        var row = document.createElement('div');
+        row.className = 'tl';
+        row.innerHTML = html;
+        body.appendChild(row);
+        return row;
+      }
+
+      function progressRow(name) {
+        var row = document.createElement('div');
+        row.className = 'tl row-prog';
+        row.innerHTML = '<span class="state">▶</span><span class="pname">' + name + '</span>' +
+          '<span class="bar"><i></i></span><span class="pmeta">0%</span>';
+        body.appendChild(row);
+        var bar = row.querySelector('.bar i');
+        var meta = row.querySelector('.pmeta');
+        var state = row.querySelector('.state');
+        return {
+          set: function (percent, speed) {
+            bar.style.width = percent + '%';
+            var eta = Math.max(0, Math.round((100 - percent) / 22));
+            meta.textContent = Math.round(percent) + '% · ' + speed + ' MiB/s · ' + (eta ? '00:0' + eta : '00:00');
+          },
+          done: function (label) {
+            bar.style.width = '100%';
+            state.textContent = '✓';
+            state.classList.add('ok');
+            meta.textContent = label;
+          }
+        };
+      }
+
+      async function typeInto(el, text, speed, alive) {
+        for (var i = 0; i < text.length; i++) {
+          if (!alive()) return;
+          el.textContent += text.charAt(i);
+          await sleep(speed);
+        }
+      }
+
+      async function runDemo() {
+        var generation = ++token;
+        var alive = function () { return generation === token; };
+        body.innerHTML = '';
+        line('<span class="c-mut">$</span> <span class="c-acc">ytdl-tui</span>');
+        session.textContent = 'queue · 0 running (max 3)';
+        await sleep(340);
+        if (!alive()) return;
+        line('<span class="c-mut">yt-dlp: managed copy · FFmpeg: found · JS runtime: deno</span>');
+        await sleep(560);
+        if (!alive()) return;
+        line('&nbsp;');
+        var prompt = line('<span class="c-acc">›</span> <span class="typed"></span><span class="caret"></span>');
+        await typeInto(prompt.querySelector('.typed'), 'youtube.com/playlist?list=PL…', 24, alive);
+        if (!alive()) return;
+        await sleep(430);
+        if (!alive()) return;
+        var caret = prompt.querySelector('.caret');
+        if (caret) caret.remove();
+        line('<span class="c-ok">✓</span> 2 of 2 selected <span class="c-mut">· Me at the zoo, Big Buck Bunny</span>');
+        await sleep(560);
+        if (!alive()) return;
+        line('<span class="c-mut">Format</span> bestvideo+bestaudio <span class="c-mut">→</span> mp4 · 1080p · H.264 <span class="c-mut">· est. 161 MB</span>');
+        await sleep(640);
+        if (!alive()) return;
+        var first = progressRow('Me at the zoo');
+        var second = progressRow('Big Buck Bunny');
+        session.textContent = 'queue · 2 running (max 3) · 0 failed';
+        for (var percent = 2; percent <= 96; percent += 4) {
+          if (!alive()) return;
+          first.set(Math.min(100, percent), '2.4');
+          second.set(Math.min(100, percent * 0.74), '5.1');
+          await sleep(66);
+        }
+        if (!alive()) return;
+        first.done('18.4 MB');
+        await sleep(330);
+        if (!alive()) return;
+        second.done('142.6 MB');
+        await sleep(430);
+        if (!alive()) return;
+        line('<span class="c-ok">✓</span> done <span class="c-mut">· Me at the zoo.mp4 · Big Buck Bunny.mp4</span>');
+        await sleep(520);
+        if (!alive()) return;
+        line('<span class="c-mut">session · 2 done · 0 failed · 161 MB · press h for history</span>');
+        session.textContent = 'queue · 0 running · 2 done · 0 failed';
+      }
+
+      function drawStill() {
+        body.innerHTML = '';
+        line('<span class="c-mut">$</span> <span class="c-acc">ytdl-tui</span>');
+        line('<span class="c-mut">yt-dlp: managed copy · FFmpeg: found · JS runtime: deno</span>');
+        line('&nbsp;');
+        line('<span class="c-acc">›</span> youtube.com/playlist?list=PL…');
+        line('<span class="c-ok">✓</span> 2 of 2 selected <span class="c-mut">· Me at the zoo, Big Buck Bunny</span>');
+        line('<span class="c-mut">Format</span> bestvideo+bestaudio <span class="c-mut">→</span> mp4 · 1080p · H.264');
+        progressRow('Me at the zoo').done('18.4 MB');
+        progressRow('Big Buck Bunny').done('142.6 MB');
+        line('<span class="c-ok">✓</span> done <span class="c-mut">· 2 files · 161 MB</span>');
+        session.textContent = 'queue · 0 running · 2 done · 0 failed';
+      }
+
+      async function loop() {
+        while (true) {
+          restart = false;
+          await runDemo();
+          for (var ticks = 0; ticks < 34 && !restart; ticks++) {
+            await sleep(100);
+          }
+        }
+      }
+
+      function startDemo() {
+        if (started) return;
+        started = true;
+        loop();
+      }
+
+      replay.addEventListener('click', function () {
+        if (reduced) {
+          drawStill();
           return;
         }
-        const latest = releases[0];
-        version.textContent = `${latest.tag_name || latest.name || 'Latest release'} · direct downloads`;
-        date.textContent = latest.published_at ? `Latest published ${new Date(latest.published_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})}` : 'Latest published release';
-        grid.innerHTML = releases.map((release, index) => {
-          const name = escapeHtml(release.name || release.tag_name || 'Release');
-          const tag = escapeHtml(release.tag_name || '');
-          const dateText = release.published_at ? new Date(release.published_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}) : 'Date unavailable';
-          const assets = Array.isArray(release.assets) ? release.assets : [];
-          const assetMarkup = assets.length ? assets.map(asset => {
-            const safeName = escapeHtml(asset.name);
-            const safeUrl = escapeHtml(asset.browser_download_url);
-            const kind = escapeHtml(classify(asset.name));
-            // GitHub's browser_download_url is the direct URL to the uploaded release file.
-            return `<div class="asset-item"><div class="asset-name"><strong>${safeName}</strong><span>${kind} · ${sizeLabel(asset.size)}</span></div><a class="asset-download" href="${safeUrl}" download aria-label="Download ${safeName}">↓ Download</a></div>`;
-          }).join('') : '<div class="release-empty">No binary assets attached to this release. Open the release page for source code and notes.</div>';
-          return `<article class="release-group"><div class="release-group-head"><div><h3>${name}</h3><p>${tag} · ${escapeHtml(dateText)}${release.prerelease ? ' · Pre-release' : ''}</p></div>${index === 0 ? '<span class="latest-pill">LATEST</span>' : ''}</div><div class="asset-list">${assetMarkup}</div></article>`;
-        }).join('');
-        const hasApk = releases.some(r => (r.assets || []).some(a => a.name.toLowerCase().endsWith('.apk')));
-        status.innerHTML = hasApk
-          ? `APK links appear only for APKs actually uploaded to a release. Check release notes before installing. <a href="${releasePage}" target="_blank" rel="noreferrer">All release notes ↗</a>`
-          : `Only files actually uploaded to GitHub Releases are shown. No APK asset was found in these releases. <a href="${releasePage}" target="_blank" rel="noreferrer">All releases ↗</a>`;
-      } catch (error) {
-        version.textContent = 'Browse published releases';
-        date.textContent = 'Automatic release listing could not load in this browser';
-        grid.innerHTML = '<div class="release-group"><div class="release-empty">Could not load release assets automatically. Open GitHub Releases, choose a version, and click the asset to download.</div></div>';
-        status.innerHTML = `Open <a href="${releasePage}" target="_blank" rel="noreferrer">all GitHub Releases ↗</a>.`;
+        restart = true;
+        token++;
+        startDemo();
+      });
+
+      if (reduced) {
+        drawStill();
+      } else if ('IntersectionObserver' in window) {
+        var termWatch = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              startDemo();
+              termWatch.disconnect();
+            }
+          });
+        }, { threshold: 0.2 });
+        termWatch.observe(document.querySelector('.terminal'));
+      } else {
+        startDemo();
       }
+
+      /* ---- the keys, borrowed from the app ---- */
+      var panels = { h: 'history', c: 'cookies', p: 'prefs', s: 'stats', m: 'watch' };
+      var toast = document.getElementById('toast');
+      var toastTimer = null;
+
+      function flash(name) {
+        var card = document.querySelector('[data-panel="' + name + '"]');
+        if (!card) return;
+        var key = Object.keys(panels).filter(function (candidate) { return panels[candidate] === name; })[0] || '';
+        card.classList.add('hit');
+        setTimeout(function () { card.classList.remove('hit'); }, 750);
+        toast.textContent = name + ' panel · opened with "' + key + '" in the app';
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 1800);
+      }
+
+      document.addEventListener('keydown', function (event) {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        var tag = (event.target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        var name = panels[event.key.toLowerCase()];
+        if (name) flash(name);
+      });
+
+      /* ---- format tabs ---- */
+      Array.prototype.slice.call(document.querySelectorAll('[data-tab]')).forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var group = tab.closest('[data-tabs]');
+          Array.prototype.slice.call(group.querySelectorAll('[data-tab]')).forEach(function (other) {
+            other.setAttribute('aria-selected', String(other === tab));
+          });
+          Array.prototype.slice.call(group.querySelectorAll('[data-view]')).forEach(function (view) {
+            view.hidden = view.getAttribute('data-view') !== tab.getAttribute('data-tab');
+          });
+        });
+      });
+
+      /* ---- counters ---- */
+      function countTo(el) {
+        var target = Number(el.getAttribute('data-count')) || 0;
+        if (reduced) {
+          el.textContent = String(target);
+          return;
+        }
+        var begin = performance.now();
+        var step = function (now) {
+          var progress = Math.min(1, (now - begin) / 900);
+          el.textContent = String(Math.round(target * (1 - Math.pow(1 - progress, 3))));
+          if (progress < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }
+
+      var numbers = Array.prototype.slice.call(document.querySelectorAll('[data-count]'));
+      if ('IntersectionObserver' in window) {
+        var numberWatch = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              countTo(entry.target);
+              numberWatch.unobserve(entry.target);
+            }
+          });
+        }, { threshold: 0.5 });
+        numbers.forEach(function (el) { numberWatch.observe(el); });
+      }
+
+      /* ---- reveal on scroll ---- */
+      if ('IntersectionObserver' in window && !reduced) {
+        var revealWatch = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('visible');
+              revealWatch.unobserve(entry.target);
+            }
+          });
+        }, { threshold: 0.12 });
+        Array.prototype.slice.call(document.querySelectorAll('.reveal')).forEach(function (el) {
+          revealWatch.observe(el);
+        });
+      } else {
+        Array.prototype.slice.call(document.querySelectorAll('.reveal')).forEach(function (el) {
+          el.classList.add('visible');
+        });
+      }
+
+      /* ---- releases ---- */
+      (async function loadReleaseDownloads() {
+        var repo = 'sairajKhilariArch/YTDL-TUI';
+        var releasesUrl = 'https://api.github.com/repos/' + repo + '/releases?per_page=10';
+        var releasePage = 'https://github.com/' + repo + '/releases';
+        var grid = document.getElementById('downloadGrid');
+        var version = document.getElementById('releaseVersion');
+        var date = document.getElementById('releaseDate');
+        var status = document.getElementById('downloadStatus');
+        var escapeHtml = function (value) {
+          return String(value).replace(/[&<>"']/g, function (ch) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+          });
+        };
+        var classify = function (filename) {
+          var n = filename.toLowerCase();
+          if (n.endsWith('.apk')) return 'Android APK';
+          if (n.includes('windows') || n.endsWith('.exe') || n.includes('win64') || n.includes('win32') || n.endsWith('.msi')) return 'Windows application';
+          if (n.includes('ubuntu') || n.includes('linux') || n.endsWith('.appimage') || n.endsWith('.deb') || n.endsWith('.rpm')) return 'Linux application';
+          if (n.includes('macos') || n.includes('darwin') || n.endsWith('.dmg') || n.endsWith('.pkg')) return 'macOS application';
+          if (n.endsWith('.zip')) return 'ZIP package';
+          if (n.endsWith('.tar.gz') || n.endsWith('.tgz')) return 'TAR.GZ package';
+          if (n.endsWith('.sha256')) return 'Checksum';
+          return 'Release asset';
+        };
+        var sizeLabel = function (bytes) {
+          return bytes < 1048576
+            ? Math.max(1, Math.round(bytes / 1024)) + ' KB'
+            : (bytes / 1048576).toFixed(1) + ' MB';
+        };
+
+        try {
+          var response = await fetch(releasesUrl, { headers: { 'Accept': 'application/vnd.github+json' } });
+          if (!response.ok) throw new Error('Release API unavailable');
+          var releases = await response.json();
+          if (!Array.isArray(releases) || releases.length === 0) {
+            version.textContent = 'No published releases found';
+            date.textContent = 'Check the repository for source code and build instructions';
+            grid.innerHTML = '<div class="release-group"><div class="release-empty">No published releases were found yet.</div></div>';
+            status.innerHTML = 'Open <a href="' + releasePage + '" target="_blank" rel="noreferrer">GitHub Releases</a> to check availability.';
+            return;
+          }
+          var latest = releases[0];
+          version.textContent = (latest.tag_name || latest.name || 'Latest release') + ' · direct downloads';
+          date.textContent = latest.published_at
+            ? 'Latest published ' + new Date(latest.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+            : 'Latest published release';
+          grid.innerHTML = releases.map(function (release, index) {
+            var name = escapeHtml(release.name || release.tag_name || 'Release');
+            var tag = escapeHtml(release.tag_name || '');
+            var dateText = release.published_at
+              ? new Date(release.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+              : 'Date unavailable';
+            var assets = Array.isArray(release.assets) ? release.assets : [];
+            var assetMarkup = assets.length ? assets.map(function (asset) {
+              var safeName = escapeHtml(asset.name);
+              var safeUrl = escapeHtml(asset.browser_download_url);
+              var kind = escapeHtml(classify(asset.name));
+              return '<div class="asset-item"><div class="asset-name"><strong>' + safeName + '</strong><span>' + kind + ' · ' + sizeLabel(asset.size) + '</span></div><a class="asset-download" href="' + safeUrl + '" download aria-label="Download ' + safeName + '">↓ Download</a></div>';
+            }).join('') : '<div class="release-empty">No binary assets attached to this release. Open the release page for source code and notes.</div>';
+            return '<article class="release-group"><div class="release-group-head"><div><h3>' + name + '</h3><p>' + tag + ' · ' + escapeHtml(dateText) + (release.prerelease ? ' · Pre-release' : '') + '</p></div>' + (index === 0 ? '<span class="latest-pill">LATEST</span>' : '') + '</div><div class="asset-list">' + assetMarkup + '</div></article>';
+          }).join('');
+          status.innerHTML = 'Only files actually uploaded to GitHub Releases are shown. <a href="' + releasePage + '" target="_blank" rel="noreferrer">All release notes ↗</a>';
+        } catch (error) {
+          version.textContent = 'Browse published releases';
+          date.textContent = 'Automatic release listing could not load in this browser';
+          grid.innerHTML = '<div class="release-group"><div class="release-empty">Could not load release assets automatically. Open GitHub Releases, choose a version, and click the asset to download.</div></div>';
+          status.innerHTML = 'Open <a href="' + releasePage + '" target="_blank" rel="noreferrer">all GitHub Releases ↗</a>.';
+        }
+      })();
+
+      /* ---- copy the clone command ---- */
+      var copyButton = document.getElementById('copyClone');
+      copyButton.addEventListener('click', async function () {
+        var command = 'git clone https://github.com/sairajKhilariArch/YTDL-TUI.git';
+        try {
+          await navigator.clipboard.writeText(command);
+          copyButton.textContent = 'Copied ✓';
+        } catch (e) {
+          copyButton.textContent = command;
+        }
+        setTimeout(function () { copyButton.textContent = 'Copy command'; }, 2200);
+      });
     })();
-    document.getElementById('copyClone').addEventListener('click', async function () {
-      const command = 'git clone https://github.com/sairajKhilariArch/YTDL-TUI.git';
-      const button = this;
-      try {
-        await navigator.clipboard.writeText(command);
-        button.textContent = 'Copied ✓';
-      } catch {
-        button.textContent = command;
-      }
-      setTimeout(() => button.textContent = 'Copy command', 2200);
-    });
   </script>
 </body>
 </html>
