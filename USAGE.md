@@ -370,7 +370,7 @@ Read the log panel: `yt-dlp` writes the real error there. The usual ones are a m
 
 ### "HTTP Error 403: Forbidden" while downloading
 
-YouTube periodically rejects the default player client and the download stops part-way. The app already handles it: a failed item is retried up to three times, first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download without thumbnail, subtitle or chapter embedding. A `429` or bot check waits a few seconds before the next attempt, because those blocks are transient. Watch the log for `retry 1/3` … `retry 3/3` and the final `Done:` or `Failed:` line.
+YouTube periodically rejects the default player client and the download stops part-way. The app already handles it: a failed item is retried up to three times, first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download: the best single file it can get, with nothing merged, converted or embedded. A `429` or bot check waits a few seconds before the next attempt, because those blocks are transient. Watch the log for `retry 1/3` … `retry 3/3` and the final `Done:` or `Failed:` line.
 
 ### "Sign in to confirm you're not a bot" or "HTTP Error 429"
 

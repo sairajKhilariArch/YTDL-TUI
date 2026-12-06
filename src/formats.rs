@@ -39,7 +39,7 @@ const HEIGHTS: [Option<u32>; 7] = [
 ];
 
 pub const RESOLUTION_DESCRIPTIONS: [&str; 7] = [
-    "Whatever the video offers, up to 8K. The file is as big as the source.",
+    "Whatever the video offers; the file is as big as the source.",
     "Cap the height at 2160 pixels; anything smaller is taken as it is.",
     "Cap the height at 1440 pixels.",
     "Cap the height at 1080 pixels: the usual balance of sharpness and size.",

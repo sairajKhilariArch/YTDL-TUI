@@ -388,9 +388,25 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             }
         }
 
+        // The last attempt stops trying to shape the file: the best single
+        // format the site offers, nothing merged, converted or embedded. It
+        // needs no FFmpeg and works when the chosen streams do not fit.
+        let bare = attempt == 3;
+        if bare {
+            log_line(
+                &log,
+                "  fallback: best single file, no merging or conversion".to_string(),
+            );
+        }
+
         let mut cmd = Command::new(ytdlp);
         cmd.arg("-P").arg(&spec.dir);
-        cmd.args(["-f", &spec.format]);
+        let format = if bare {
+            if spec.audio_format.is_empty() { "b" } else { "ba/b" }
+        } else {
+            spec.format.as_str()
+        };
+        cmd.args(["-f", format]);
         cmd.args([
             "--no-playlist",
             "--ignore-errors",
@@ -429,16 +445,18 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             }
         }
 
-        if spec.audio_format.is_empty() {
-            cmd.args(["--merge-output-format", &spec.container]);
-        } else {
-            cmd.args([
-                "-x",
-                "--audio-format",
-                &spec.audio_format,
-                "--audio-quality",
-                &spec.bitrate,
-            ]);
+        if !bare {
+            if spec.audio_format.is_empty() {
+                cmd.args(["--merge-output-format", &spec.container]);
+            } else {
+                cmd.args([
+                    "-x",
+                    "--audio-format",
+                    &spec.audio_format,
+                    "--audio-quality",
+                    &spec.bitrate,
+                ]);
+            }
         }
 
         cmd.arg("-o")

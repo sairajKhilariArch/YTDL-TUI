@@ -78,7 +78,7 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 ### Reliability
 
 - `yt-dlp` is managed for you: fetched next to the executable, refreshed daily, with a `PATH` copy only as a fallback.
-- On YouTube's `HTTP 403`, an item is retried through other player clients and finally as a bare download, so one rejected request does not end the batch.
+- On YouTube's `HTTP 403`, an item is retried through other player clients, then as a bare download — the best single file, nothing merged, converted or embedded — so one rejected request does not end the batch.
 - A cookies picker (`c`) handles *Sign in to confirm you're not a bot* and `429` errors.
 - Failures are explained in the app — the actual `yt-dlp` message, never a blank screen.
 
