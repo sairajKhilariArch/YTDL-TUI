@@ -27,6 +27,22 @@ fn ytdlp_binary_name() -> &'static str {
     }
 }
 
+fn ffmpeg_binary() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    }
+}
+
+fn ffprobe_binary() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    }
+}
+
 fn executable_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
@@ -57,37 +73,24 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
 }
 
 /// FFmpeg merges video with audio, converts to MP3 and embeds thumbnails,
-/// subtitles and chapters. It is looked for next to the app first (a `bin`
-/// subfolder included), then on PATH; a copy the app ships needs
-/// `--ffmpeg-location` because yt-dlp only searches PATH by itself.
+/// subtitles and chapters.
 fn ffmpeg_location() -> Option<PathBuf> {
-    FFMPEG_PATH.get_or_init(locate_ffmpeg).clone()
+    FFMPEG_PATH.get_or_init(find_ffmpeg).clone()
 }
 
 /// Where FFmpeg is looked for: next to the app, in a `bin` folder beside it,
-/// then on PATH.
-fn locate_ffmpeg() -> Option<PathBuf> {
-    let find = || -> Option<PathBuf> {
-            let name = if cfg!(target_os = "windows") {
-                "ffmpeg.exe"
-            } else {
-                "ffmpeg"
-            };
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    for candidate in [dir.join(name), dir.join("bin").join(name)] {
-                        if candidate.is_file() && provides_ffmpeg(&candidate) {
-                            return Some(candidate);
-                        }
-                    }
-                }
+/// then on PATH. A copy beside the app needs `--ffmpeg-location`, because
+/// yt-dlp only searches PATH by itself.
+fn find_ffmpeg() -> Option<PathBuf> {
+    let name = ffmpeg_binary();
+    if let Some(dir) = executable_dir() {
+        for candidate in [dir.join(name), dir.join("bin").join(name)] {
+            if candidate.is_file() && provides_ffmpeg(&candidate) {
+                return Some(candidate);
             }
-            if provides_ffmpeg(Path::new(name)) {
-                return Some(PathBuf::from(name));
-            }
-            None
-    };
-    find()
+        }
+    }
+    provides_ffmpeg(Path::new(name)).then(|| PathBuf::from(name))
 }
 
 /// Whether this ffmpeg build actually starts.
@@ -296,7 +299,7 @@ fn ensure_ytdlp_exists() -> PathBuf {
         return managed;
     }
 
-    if is_in_path("yt-dlp") {
+    if find_in_path("yt-dlp").is_some() {
         eprintln!("Could not download yt-dlp, using the copy on PATH (it may be outdated).");
         return PathBuf::from("yt-dlp");
     }
@@ -313,8 +316,18 @@ struct MissingDep {
     install: &'static str,
 }
 
-/// Everything still missing after the automatic install attempts, with the
-/// per-platform command that fixes it.
+/// The first of these commands that fits this platform.
+fn install_hint(windows: &'static str, macos: &'static str, linux: &'static str) -> &'static str {
+    if cfg!(target_os = "windows") {
+        windows
+    } else if cfg!(target_os = "macos") {
+        macos
+    } else {
+        linux
+    }
+}
+
+/// Everything still missing after the automatic install attempts.
 fn missing_dependencies(ytdlp: &Path) -> Vec<MissingDep> {
     let mut missing = Vec::new();
 
@@ -322,49 +335,41 @@ fn missing_dependencies(ytdlp: &Path) -> Vec<MissingDep> {
         missing.push(MissingDep {
             name: "yt-dlp",
             what: "reads links, lists videos and downloads them",
-            install: if cfg!(target_os = "windows") {
-                "winget install yt-dlp"
-            } else if cfg!(target_os = "macos") {
-                "brew install yt-dlp"
-            } else {
-                "sudo apt install yt-dlp   (or: pip install yt-dlp)"
-            },
+            install: install_hint(
+                "winget install yt-dlp",
+                "brew install yt-dlp",
+                "sudo apt install yt-dlp   (or: pip install yt-dlp)",
+            ),
         });
     }
-
     if ffmpeg_location().is_none() {
         missing.push(MissingDep {
             name: "FFmpeg",
             what: "merges video with audio, converts to MP3, embeds thumbnails, subtitles and chapters",
-            install: if cfg!(target_os = "windows") {
-                "winget install Gyan.FFmpeg"
-            } else if cfg!(target_os = "macos") {
-                "brew install ffmpeg"
-            } else {
-                "sudo apt install ffmpeg"
-            },
+            install: install_hint(
+                "winget install Gyan.FFmpeg",
+                "brew install ffmpeg",
+                "sudo apt install ffmpeg",
+            ),
         });
     }
-
     if js_runtime().is_none() {
         missing.push(MissingDep {
             name: "JavaScript runtime (optional)",
             what: "solves YouTube's player challenges; without one some formats are unavailable",
-            install: if cfg!(target_os = "windows") {
-                "winget install DenoLand.Deno"
-            } else if cfg!(target_os = "macos") {
-                "brew install deno"
-            } else {
-                "curl -fsSL https://deno.land/install.sh | sh"
-            },
+            install: install_hint(
+                "winget install DenoLand.Deno",
+                "brew install deno",
+                "curl -fsSL https://deno.land/install.sh | sh",
+            ),
         });
     }
 
     missing
 }
 
-/// The FFmpeg archive for this platform. macOS has no static build the app can
-/// rely on, so there it only reports the `brew` command.
+/// The FFmpeg archive this platform can use. macOS has no static build the app
+/// can rely on, so there it stays a `brew install`.
 fn ffmpeg_archive() -> Option<&'static str> {
     if cfg!(target_os = "windows") {
         Some("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip")
@@ -377,8 +382,8 @@ fn ffmpeg_archive() -> Option<&'static str> {
     }
 }
 
-/// Streams a URL into a file, reporting progress in whole tens of per cent so a
-/// large download does not look frozen.
+/// Streams a URL into a file, one line per tenth of the download, so a large
+/// fetch does not look frozen.
 fn download_file(url: &str, into: &Path) -> bool {
     let response = match ureq::get(url).call() {
         Ok(response) => response,
@@ -400,7 +405,7 @@ fn download_file(url: &str, into: &Path) -> bool {
     };
 
     let mut written = 0u64;
-    let mut reported = 0u64;
+    let mut tenth = 0u64;
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let read = match reader.read(&mut chunk) {
@@ -417,14 +422,10 @@ fn download_file(url: &str, into: &Path) -> bool {
         }
         written += read as u64;
         if let Some(total) = total {
-            let percent = written * 100 / total.max(1);
-            if percent >= reported + 10 {
-                reported = percent - percent % 10;
-                eprintln!(
-                    "  {}% of {:.0} MB",
-                    reported,
-                    total as f64 / 1_048_576.0
-                );
+            let done = written * 10 / total.max(1);
+            if done > tenth {
+                tenth = done;
+                eprintln!("  {}% of {:.0} MB", done * 10, total as f64 / 1_048_576.0);
             }
         }
     }
@@ -432,34 +433,39 @@ fn download_file(url: &str, into: &Path) -> bool {
     file.flush().is_ok() && written > 0
 }
 
-/// The first file called `name` under `root`, `depth` folders deep.
+/// The first file called `name` under `root`, `depth` folders deep. A folder it
+/// cannot read is skipped rather than ending the search.
 fn find_file(root: &Path, name: &str, depth: usize) -> Option<PathBuf> {
-    if depth == 0 {
-        return None;
-    }
-    let mut folders = Vec::new();
-    for entry in fs::read_dir(root).ok()?.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            folders.push(path);
-        } else if path
-            .file_name()
-            .map(|file| file.to_string_lossy().eq_ignore_ascii_case(name))
-            .unwrap_or(false)
-        {
-            return Some(path);
+    let mut pending = vec![(root.to_path_buf(), depth)];
+    while let Some((folder, left)) = pending.pop() {
+        if left == 0 {
+            continue;
+        }
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push((path, left - 1));
+            } else if path
+                .file_name()
+                .is_some_and(|file| file.to_string_lossy().eq_ignore_ascii_case(name))
+            {
+                return Some(path);
+            }
         }
     }
-    folders
-        .into_iter()
-        .find_map(|folder| find_file(&folder, name, depth - 1))
+    None
 }
 
 /// Unpacks an archive with the `tar` the system already has (bsdtar on Windows
-/// 10+ reads zip), falling back to PowerShell for zips on Windows.
+/// 10+ reads zip too), then PowerShell on Windows. What came out is checked by
+/// the caller, so the exit status is all this reports.
 fn unpack(archive: &Path, into: &Path) -> bool {
     let _ = fs::create_dir_all(into);
-    let unpacked = Command::new("tar")
+    let tar = Command::new("tar")
         .arg("-xf")
         .arg(archive)
         .arg("-C")
@@ -467,103 +473,86 @@ fn unpack(archive: &Path, into: &Path) -> bool {
         .status()
         .map(|status| status.success())
         .unwrap_or(false);
-    if unpacked {
-        return true;
+    if tar || !cfg!(target_os = "windows") {
+        return tar;
     }
-    if cfg!(target_os = "windows") {
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(format!(
-                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                archive.display(),
-                into.display()
-            ))
-            .status();
-        return fs::read_dir(into).map(|mut dir| dir.next().is_some()).unwrap_or(false);
-    }
-    false
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            archive.display(),
+            into.display()
+        ))
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
-/// Copies a downloaded FFmpeg and ffprobe next to the app. Merging, MP3
-/// conversion and thumbnails need FFmpeg, so it is fetched rather than left to
-/// the reader; the download is large, which the startup output says first.
-fn install_ffmpeg() -> Option<PathBuf> {
+#[cfg(unix)]
+fn make_runnable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+}
+
+#[cfg(not(unix))]
+fn make_runnable(_path: &Path) {}
+
+/// Ensures FFmpeg is usable, downloading a managed copy next to the app when
+/// none is found anywhere. Merging, MP3 conversion and thumbnails need it, so
+/// it is fetched rather than left to the reader.
+fn ensure_ffmpeg() -> Option<PathBuf> {
+    if let Some(known) = FFMPEG_PATH.get() {
+        return known.clone();
+    }
+    if let Some(found) = find_ffmpeg() {
+        let _ = FFMPEG_PATH.set(Some(found.clone()));
+        return Some(found);
+    }
+
     let url = ffmpeg_archive()?;
     let dir = executable_dir().or_else(|| std::env::current_dir().ok())?;
-    let binary = if cfg!(target_os = "windows") {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    let probe_name = if cfg!(target_os = "windows") {
-        "ffprobe.exe"
-    } else {
-        "ffprobe"
-    };
-    let target = dir.join(binary);
-    let probe = dir.join(probe_name);
+    let target = dir.join(ffmpeg_binary());
+    let probe = dir.join(ffprobe_binary());
 
     eprintln!("FFmpeg is missing. Downloading a managed copy, this can take a while.");
     let work = std::env::temp_dir().join(format!("ytdl-tui-ffmpeg-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     let archive = work.join("ffmpeg-archive");
-    let ready = fs::create_dir_all(&work).is_ok()
-        && download_file(url, &archive)
-        && unpack(&archive, &work)
-        && find_file(&work, binary, 4).is_some();
 
-    if ready {
-        if let Some(found) = find_file(&work, binary, 4) {
-            let _ = fs::copy(&found, &target);
+    let unpacked = fs::create_dir_all(&work).is_ok()
+        && download_file(url, &archive)
+        && unpack(&archive, &work);
+
+    let mut wrote = false;
+    if unpacked {
+        if let Some(found) = find_file(&work, ffmpeg_binary(), 4) {
+            wrote = fs::copy(&found, &target).is_ok();
+            if wrote {
+                make_runnable(&target);
+            }
         }
-        if let Some(found) = find_file(&work, probe_name, 4) {
-            let _ = fs::copy(&found, &probe);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
-            let _ = fs::set_permissions(&probe, fs::Permissions::from_mode(0o755));
+        if wrote {
+            if let Some(found) = find_file(&work, ffprobe_binary(), 4) {
+                if fs::copy(&found, &probe).is_ok() {
+                    make_runnable(&probe);
+                }
+            }
         }
     }
     let _ = fs::remove_dir_all(&work);
 
-    if provides_ffmpeg(&target) {
+    if wrote && provides_ffmpeg(&target) {
         let _ = FFMPEG_PATH.set(Some(target.clone()));
         return Some(target);
     }
 
-    let _ = fs::remove_file(&target);
+    // Only remove a copy this run wrote: a file the reader put there is left
+    // alone even when it does not run.
+    if wrote {
+        let _ = fs::remove_file(&target);
+    }
     eprintln!("FFmpeg could not be installed automatically.");
     None
-}
-
-/// Makes sure every dependency the app can install itself is present. Whatever
-/// is still missing afterwards is reported in the interface at startup.
-fn ensure_dependencies() {
-    if FFMPEG_PATH.get().is_some() {
-        return;
-    }
-    if let Some(found) = locate_ffmpeg() {
-        let _ = FFMPEG_PATH.set(Some(found));
-        return;
-    }
-    let _ = install_ffmpeg();
-}
-
-fn is_in_path(cmd: &str) -> bool {
-    let file = if cfg!(target_os = "windows") {
-        format!("{}.exe", cmd)
-    } else {
-        cmd.to_string()
-    };
-    std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths)
-                .map(|dir| dir.join(&file))
-                .any(|candidate| candidate.is_file())
-        })
-        .unwrap_or(false)
 }
 
 fn format_duration(seconds: f64) -> String {
@@ -989,7 +978,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ytdlp_path = ensure_ytdlp_exists();
     println!("Using yt-dlp: {}", ytdlp_path.display());
     let _ = YTDLP_PATH.set(ytdlp_path.clone());
-    ensure_dependencies();
+    ensure_ffmpeg();
     for note in yt_dlp_notes(0) {
         println!("{}", note);
     }
