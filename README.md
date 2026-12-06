@@ -12,7 +12,10 @@ A terminal user interface (TUI) for downloading YouTube videos and playlists, bu
 - Customizable folder structures (by playlist/channel, uploader, upload year, or a custom name)
 - Filename prefix options (batch track numbers, upload dates)
 - Subtitle and chapter embedding options
-- Video (MP4) and audio-only (MP3 with configurable bitrate) downloads
+- Seven output formats: **MP4, MKV and WebM** video plus **MP3, M4A, FLAC and Opus** audio, with resolution, video codec and audio codec choices, and an estimated file size before anything is downloaded
+- **Preferences** (`p`): default download folder, preferred format, quality, codecs and extras, five colour themes, remappable keyboard shortcuts and named download profiles
+- **Watch list** (`m`): favourite channels and playlists checked for new uploads; the new videos are downloaded only when you ask, and files already on disk are skipped instead of fetched twice
+- **Download statistics** (`s`): live speed, transferred and total size, time left, and both session and lifetime success/failure totals
 - Themed, keyboard-first interface: a step bar, scrollable lists with item counters, option screens that explain each choice, and both a per-file and a batch progress bar with a live session log
 - **Mouse control**: click a row to highlight it and click it again to open or confirm, click the buttons at the bottom right, scroll lists and the log with the wheel, hover to see what is clickable, and right-click to go back
 - **Locates `yt-dlp` automatically** — next to the app, in the working folder, or on `PATH` — and downloads it on first run when it is missing

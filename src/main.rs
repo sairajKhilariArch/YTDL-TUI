@@ -5,7 +5,10 @@ use std::sync::OnceLock;
 
 mod formats;
 mod history;
+mod prefs;
 mod queue;
+mod stats;
+mod watch;
 
 /// Resolved location of the yt-dlp executable (local file, next to the app, or
 /// on PATH). Every call goes through this so downloads work no matter which
@@ -332,6 +335,18 @@ enum AppState {
     History,
     /// Cookies picker, reachable from any screen with `c`.
     SelectCookies,
+    /// Preferences: default folder, preferred format, theme, shortcuts, profiles.
+    Prefs,
+    /// Keyboard shortcut editor, opened from the preferences screen.
+    Shortcuts,
+    /// Naming a new download profile.
+    ProfileName,
+    /// Favourite channels and playlists, and the uploads found since.
+    Monitor,
+    /// Typing the link of a channel or playlist to watch.
+    MonitorInput,
+    /// Session and lifetime download statistics.
+    Stats,
 }
 
 /// Something on screen the user can click.
@@ -359,6 +374,10 @@ enum Action {
     MoveDown,
     MoreWorkers,
     FewerWorkers,
+    MonitorCheck,
+    MonitorAdd,
+    MonitorDownload,
+    MonitorView,
 }
 
 #[derive(Clone, Debug)]
@@ -455,6 +474,27 @@ struct App {
     // the picker closes
     cookie_choice: usize,
     cookies_return: AppState,
+
+    // Preferences, saved profiles, watched feeds and lifetime counters
+    prefs: prefs::Prefs,
+    prefs_selected: usize,
+    prefs_note: String,
+    profile_name_input: String,
+    shortcut_selected: usize,
+    capturing_shortcut: bool,
+    /// The screen a panel was opened from, so `Esc` returns there.
+    panel_return: AppState,
+    /// The directory picker is choosing the default folder, not a destination.
+    dir_purpose: bool,
+    feeds: Vec<watch::Feed>,
+    monitor_selected: usize,
+    monitor_pending_selected: usize,
+    monitor_view: usize,
+    monitor_input: String,
+    monitor_note: String,
+    monitor_checking: Arc<AtomicBool>,
+    monitor_result: Arc<Mutex<Option<(usize, Result<Vec<watch::Item>, String>)>>>,
+    lifetime: stats::Lifetime,
 }
 
 impl App {
@@ -530,7 +570,25 @@ impl App {
             should_quit: false,
             cookie_choice: 0,
             cookies_return: AppState::SelectDirectory,
+            prefs: prefs::load(),
+            prefs_selected: 0,
+            prefs_note: String::new(),
+            profile_name_input: String::new(),
+            shortcut_selected: 0,
+            capturing_shortcut: false,
+            panel_return: AppState::SelectDirectory,
+            dir_purpose: false,
+            feeds: watch::load(),
+            monitor_selected: 0,
+            monitor_pending_selected: 0,
+            monitor_view: 0,
+            monitor_input: String::new(),
+            monitor_note: String::new(),
+            monitor_checking: Arc::new(AtomicBool::new(false)),
+            monitor_result: Arc::new(Mutex::new(None)),
+            lifetime: stats::load_lifetime(),
         };
+        app.apply_prefs();
         app.refresh_directory();
         app
     }
@@ -574,6 +632,11 @@ impl App {
             AppState::Queue => AppState::SelectQuality,
             AppState::History => self.history_return,
             AppState::SelectCookies => self.cookies_return,
+            AppState::Prefs => self.panel_return,
+            AppState::Shortcuts | AppState::ProfileName => AppState::Prefs,
+            AppState::Monitor => self.panel_return,
+            AppState::MonitorInput => AppState::Monitor,
+            AppState::Stats => self.panel_return,
         };
     }
 
@@ -629,6 +692,7 @@ fn run_app<B: ratatui::backend::Backend>(
 ) -> io::Result<()> {
     loop {
         record_finished_jobs(app);
+        poll_monitor(app);
         terminal.draw(|f| ui(f, app))?;
 
         if event::poll(Duration::from_millis(100))? {
@@ -652,40 +716,15 @@ fn run_app<B: ratatui::backend::Backend>(
                     return Ok(());
                 }
 
-                // Screens that take typed text must keep the letter, so the
-                // shortcut only applies elsewhere.
-                if key.code == KeyCode::Char('c')
-                    && key.modifiers.is_empty()
-                    && !matches!(
-                        app.state,
-                        AppState::InputQuery
-                            | AppState::InputCustomFolder
-                            | AppState::FetchingMetadata
-                            | AppState::Queue
-                            | AppState::History
-                    )
-                {
-                    if app.state == AppState::SelectCookies {
-                        app.state = app.cookies_return;
-                    } else {
-                        open_cookies(app);
+                // Panels open from any screen except the ones that take
+                // typed text, where the letter belongs to the field.
+                if key.modifiers.is_empty() && app.shortcuts_allowed() {
+                    if let KeyCode::Char(c) = key.code {
+                        if let Some(shortcut) = app.prefs.shortcuts.action_for(c) {
+                            open_shortcut(app, shortcut);
+                            continue;
+                        }
                     }
-                    continue;
-                }
-
-                if key.code == KeyCode::Char('h')
-                    && key.modifiers.is_empty()
-                    && !matches!(
-                        app.state,
-                        AppState::InputQuery
-                            | AppState::InputCustomFolder
-                            | AppState::FetchingMetadata
-                            | AppState::History
-                            | AppState::SelectCookies
-                    )
-                {
-                    open_history(app);
-                    continue;
                 }
 
                 if key.modifiers.contains(event::KeyModifiers::CONTROL)
@@ -710,12 +749,46 @@ fn run_app<B: ratatui::backend::Backend>(
                     continue;
                 }
 
+                if key.code == KeyCode::Tab && app.state == AppState::Monitor {
+                    app.monitor_view = (app.monitor_view + 1) % 2;
+                    app.monitor_selected = 0;
+                    app.monitor_pending_selected = 0;
+                    continue;
+                }
+
+                // The shortcut editor takes every key, so it runs before the
+                // screens handle anything themselves.
+                if app.state == AppState::Shortcuts {
+                    match key.code {
+                        KeyCode::Esc => {
+                            if app.capturing_shortcut {
+                                app.capturing_shortcut = false;
+                            } else {
+                                app.go_back();
+                            }
+                        }
+                        KeyCode::Up => move_selection(app, false),
+                        KeyCode::Down => move_selection(app, true),
+                        KeyCode::Enter => app.capturing_shortcut = !app.capturing_shortcut,
+                        KeyCode::Delete => reset_shortcut(app),
+                        KeyCode::Char(c) if app.capturing_shortcut => bind_shortcut(app, c),
+                        _ => {}
+                    }
+                    continue;
+                }
+
                 match key.code {
                     KeyCode::Esc => {
                         if app.state == AppState::SelectDirectory {
-                            return Ok(());
+                            if app.dir_purpose {
+                                app.dir_purpose = false;
+                                app.state = AppState::Prefs;
+                            } else {
+                                return Ok(());
+                            }
+                        } else {
+                            app.go_back();
                         }
-                        app.go_back();
                     }
                     KeyCode::Backspace => match app.state {
                         AppState::InputQuery => {
@@ -728,13 +801,20 @@ fn run_app<B: ratatui::backend::Backend>(
                             app.history_filter.pop();
                             app.history_selected = 0;
                         }
+                        AppState::MonitorInput => {
+                            app.monitor_input.pop();
+                        }
+                        AppState::ProfileName => {
+                            app.profile_name_input.pop();
+                        }
                         _ => {}
                     },
-                    KeyCode::Delete => {
-                        if app.state == AppState::History {
-                            history_remove(app);
-                        }
-                    }
+                    KeyCode::Delete => match app.state {
+                        AppState::History => history_remove(app),
+                        AppState::Prefs => prefs_remove_profile(app),
+                        AppState::Monitor => monitor_forget(app),
+                        _ => {}
+                    },
                     KeyCode::Char(c) => match app.state {
                         AppState::InputQuery => {
                             app.query_input.push(c);
@@ -793,6 +873,18 @@ fn run_app<B: ratatui::backend::Backend>(
                             app.history_filter.push(c);
                             app.history_selected = 0;
                         }
+                        AppState::MonitorInput => app.monitor_input.push(c),
+                        AppState::ProfileName => app.profile_name_input.push(c),
+                        AppState::Monitor => match c {
+                            ' ' => monitor_toggle(app),
+                            'd' | 'D' => monitor_download(app),
+                            'a' | 'A' => {
+                                app.monitor_input.clear();
+                                app.state = AppState::MonitorInput;
+                            }
+                            'x' | 'X' => monitor_forget(app),
+                            _ => {}
+                        },
                         _ => {}
                     },
                     KeyCode::Left => {
@@ -817,6 +909,8 @@ fn run_app<B: ratatui::backend::Backend>(
                             toggle_pause(app);
                         } else if app.state == AppState::History {
                             history_open_folder(app);
+                        } else if app.state == AppState::Monitor {
+                            monitor_open(app);
                         } else if confirm_state(app) {
                             return Ok(());
                         }
@@ -833,10 +927,19 @@ fn run_app<B: ratatui::backend::Backend>(
 fn confirm_state(app: &mut App) -> bool {
     match app.state {
         AppState::SelectDirectory => {
-            // Enter confirms the folder currently shown as the destination;
-            // → opens the highlighted subfolder.
-            app.status_message.clear();
-            app.state = AppState::InputQuery;
+            if app.dir_purpose {
+                // The picker was opened to choose the default folder.
+                app.prefs.default_dir = app.current_dir.display().to_string();
+                prefs::save(&app.prefs);
+                app.prefs_note = format!("New downloads start in {}", app.current_dir.display());
+                app.dir_purpose = false;
+                app.state = AppState::Prefs;
+            } else {
+                // Enter confirms the folder currently shown as the destination;
+                // → opens the highlighted subfolder.
+                app.status_message.clear();
+                app.state = AppState::InputQuery;
+            }
         }
         AppState::InputQuery => {
             if !app.query_input.trim().is_empty() {
@@ -883,7 +986,15 @@ fn confirm_state(app: &mut App) -> bool {
         AppState::SelectAudioCodec => start_estimate(app),
         AppState::Estimate => enqueue_selected(app),
         AppState::SelectCookies => app.state = app.cookies_return,
-        AppState::FetchingMetadata | AppState::Queue | AppState::History => {}
+        AppState::Prefs => prefs_activate_current(app),
+        AppState::Shortcuts => app.capturing_shortcut = !app.capturing_shortcut,
+        AppState::ProfileName => save_profile(app),
+        AppState::MonitorInput => monitor_add(app),
+        AppState::FetchingMetadata
+        | AppState::Queue
+        | AppState::History
+        | AppState::Monitor
+        | AppState::Stats => {}
     }
 
     false
@@ -901,44 +1012,10 @@ fn enqueue_selected(app: &mut App) {
         return;
     }
 
-    let plan = formats::plan(format_choice(app));
-    let folder_struct_choice = app.folder_structure_index;
-    let custom_folder_name = app.custom_folder_input.trim().to_string();
-    let prefix_choice = app.prefix_option_index;
-
     let specs: Vec<queue::JobSpec> = videos
         .iter()
         .enumerate()
-        .map(|(index, video)| {
-            let file_prefix = match prefix_choice {
-                1 => format!("{:02} - ", index + 1),
-                2 => "%(upload_date)s_".to_string(),
-                _ => String::new(),
-            };
-            let folder_prefix = match folder_struct_choice {
-                1 => "%(playlist_title,uploader)s/".to_string(),
-                2 => "%(uploader)s/".to_string(),
-                3 => "%(upload_date>%Y)s/".to_string(),
-                4 if !custom_folder_name.is_empty() => format!("{}/", custom_folder_name),
-                _ => String::new(),
-            };
-
-            queue::JobSpec {
-                title: video.title.clone(),
-                url: video.url.clone(),
-                dir: app.current_dir.clone(),
-                template: format!(
-                    "{}{}%(title)s.{}",
-                    folder_prefix, file_prefix, plan.container
-                ),
-                format: plan.format.clone(),
-                container: plan.container.to_string(),
-                audio_format: plan.audio_format.unwrap_or("").to_string(),
-                bitrate: plan.bitrate.clone(),
-                extras: app.extras_option_index,
-                cookies: app.cookie_choice,
-            }
-        })
+        .map(|(index, video)| job_spec(app, &video.title, &video.url, index))
         .collect();
 
     app.queue_selected = queue::enqueue(&app.queue, specs);
@@ -1390,9 +1467,20 @@ fn record_finished_jobs(app: &mut App) {
     for (id, state, entry) in fresh {
         app.recorded.retain(|(recorded_id, _)| *recorded_id != id);
         app.recorded.push((id, state));
+        match state {
+            queue::JobState::Done => {
+                app.lifetime.downloads += 1;
+                app.lifetime.bytes += fs::metadata(&entry.path)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+            }
+            queue::JobState::Failed => app.lifetime.failed += 1,
+            _ => {}
+        }
         app.history.push(entry);
     }
     history::save(&app.history);
+    stats::save_lifetime(&app.lifetime);
 }
 
 fn next_index(current: usize, total: usize, forward: bool) -> usize {
@@ -1461,9 +1549,39 @@ fn move_selection(app: &mut App, forward: bool) {
             let total = filtered_history(app).len();
             app.history_selected = next_index(app.history_selected, total, forward);
         }
+        AppState::Prefs => {
+            let total = prefs_rows(app).len();
+            app.prefs_selected = next_index(app.prefs_selected, total, forward);
+        }
+        AppState::Shortcuts => {
+            app.shortcut_selected = next_index(
+                app.shortcut_selected,
+                prefs::Shortcut::ALL.len(),
+                forward,
+            );
+        }
+        AppState::Monitor => {
+            let total = if app.monitor_view == 0 {
+                app.feeds.len()
+            } else {
+                app.feeds
+                    .get(app.monitor_selected)
+                    .map(|feed| feed.pending.len())
+                    .unwrap_or(0)
+            };
+            if app.monitor_view == 0 {
+                app.monitor_selected = next_index(app.monitor_selected, total, forward);
+            } else {
+                app.monitor_pending_selected =
+                    next_index(app.monitor_pending_selected, total, forward);
+            }
+        }
         AppState::InputQuery
         | AppState::FetchingMetadata
         | AppState::InputCustomFolder
+        | AppState::MonitorInput
+        | AppState::ProfileName
+        | AppState::Stats
         | AppState::Estimate => {}
     }
 }
@@ -1536,7 +1654,14 @@ fn run_action(app: &mut App, action: Action) {
             }
         }
         Action::Back => app.go_back(),
-        Action::Quit => app.should_quit = true,
+        Action::Quit => {
+            if app.dir_purpose {
+                app.dir_purpose = false;
+                app.state = AppState::Prefs;
+            } else {
+                app.should_quit = true;
+            }
+        }
         Action::Cookies => open_cookies(app),
         Action::Cancel => queue::cancel(&app.queue, app.queue_selected),
         Action::Retry => queue::retry(&app.queue, app.queue_selected),
@@ -1566,6 +1691,20 @@ fn run_action(app: &mut App, action: Action) {
         Action::HistoryRemove => history_remove(app),
         Action::SelectAll => set_all_selected(app, true),
         Action::SelectNone => set_all_selected(app, false),
+        Action::MonitorAdd => {
+            app.monitor_input.clear();
+            app.state = AppState::MonitorInput;
+        }
+        Action::MonitorCheck => {
+            let index = app.monitor_selected;
+            check_feed(app, index);
+        }
+        Action::MonitorDownload => monitor_download(app),
+        Action::MonitorView => {
+            app.monitor_view = (app.monitor_view + 1) % 2;
+            app.monitor_selected = 0;
+            app.monitor_pending_selected = 0;
+        }
         Action::Row(index) => match app.state {
             AppState::SelectDirectory => {
                 if app.dir_selected_index == index {
@@ -1584,6 +1723,32 @@ fn run_action(app: &mut App, action: Action) {
                     }
                 }
                 app.video_selected_index = index;
+            }
+            AppState::Prefs => {
+                if app.prefs_selected == index {
+                    prefs_activate_index(app, index);
+                } else {
+                    app.prefs_selected = index;
+                }
+            }
+            AppState::Shortcuts => {
+                if app.shortcut_selected == index {
+                    app.capturing_shortcut = true;
+                } else {
+                    app.shortcut_selected = index;
+                }
+            }
+            AppState::Monitor => {
+                if app.monitor_view == 0 {
+                    if app.monitor_selected == index {
+                        check_feed(app, index);
+                    } else {
+                        app.monitor_selected = index;
+                    }
+                } else {
+                    app.monitor_pending_selected = index;
+                    monitor_toggle(app);
+                }
             }
             AppState::SelectFolderStructure
             | AppState::SelectPrefixOption
@@ -1793,7 +1958,11 @@ fn is_progress_line(line: &str) -> bool {
 }
 
 /// Forwards yt-dlp output to the log and returns the files it reports as written.
-fn read_stdout(stream: ChildStdout, logs: &Arc<Mutex<Vec<String>>>) -> Vec<PathBuf> {
+fn read_stdout(
+    stream: ChildStdout,
+    logs: &Arc<Mutex<Vec<String>>>,
+    progress: &Arc<Mutex<stats::Progress>>,
+) -> Vec<PathBuf> {
     let mut written = Vec::new();
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         match line.strip_prefix("FILE::") {
@@ -1804,6 +1973,7 @@ fn read_stdout(stream: ChildStdout, logs: &Arc<Mutex<Vec<String>>>) -> Vec<PathB
             }
             None => {
                 if is_progress_line(&line) {
+                    stats::record(progress, &line);
                     log_progress(logs, line);
                 } else {
                     log_line(logs, line);
@@ -1816,7 +1986,11 @@ fn read_stdout(stream: ChildStdout, logs: &Arc<Mutex<Vec<String>>>) -> Vec<PathB
 
 /// yt-dlp reports progress and warnings on stderr too, so only ERROR lines are
 /// errors. Returns the last one: the reason this attempt produced nothing.
-fn read_stderr(stream: ChildStderr, logs: &Arc<Mutex<Vec<String>>>) -> Option<String> {
+fn read_stderr(
+    stream: ChildStderr,
+    logs: &Arc<Mutex<Vec<String>>>,
+    progress: &Arc<Mutex<stats::Progress>>,
+) -> Option<String> {
     let mut last_error = None;
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let line = line.trim();
@@ -1827,8 +2001,9 @@ fn read_stderr(stream: ChildStderr, logs: &Arc<Mutex<Vec<String>>>) -> Option<St
             log_line(logs, format!("ERR: {}", line));
             last_error = Some(line.to_string());
         } else if line.contains("WARNING:") {
-            log_line(logs, format!("WARN: {}", line));
+            log_line(logs, format!("warn_colour(): {}", line));
         } else if is_progress_line(line) {
+            stats::record(progress, line);
             log_progress(logs, line.to_string());
         } else {
             log_line(logs, line);
@@ -1841,15 +2016,42 @@ fn read_stderr(stream: ChildStderr, logs: &Arc<Mutex<Vec<String>>>) -> Option<St
 // Rendering
 // ---------------------------------------------------------------------------
 
-const ACCENT: Color = Color::Rgb(255, 96, 102);
-const ACCENT_SOFT: Color = Color::Rgb(255, 162, 166);
-const OK: Color = Color::Rgb(126, 226, 176);
-const WARN: Color = Color::Rgb(232, 199, 122);
-const MUTED: Color = Color::Rgb(128, 126, 138);
-const TEXT: Color = Color::Rgb(236, 234, 240);
-const CHIP_BG: Color = Color::Rgb(44, 31, 35);
-const HOVER_BG: Color = Color::Rgb(28, 28, 34);
-const BORDER: Color = Color::Rgb(58, 54, 64);
+/// Every colour on screen comes from the theme chosen in the preferences.
+fn accent() -> Color {
+    prefs::palette().accent
+}
+
+fn accent_soft() -> Color {
+    prefs::palette().accent_soft
+}
+
+fn ok_colour() -> Color {
+    prefs::palette().ok
+}
+
+fn warn_colour() -> Color {
+    prefs::palette().warn
+}
+
+fn muted() -> Color {
+    prefs::palette().muted
+}
+
+fn text_colour() -> Color {
+    prefs::palette().text
+}
+
+fn chip_bg() -> Color {
+    prefs::palette().chip_bg
+}
+
+fn hover_bg() -> Color {
+    prefs::palette().hover_bg
+}
+
+fn border_colour() -> Color {
+    prefs::palette().border
+}
 
 /// Clickable areas collected while rendering one frame.
 struct UiHits {
@@ -1948,17 +2150,25 @@ fn step_index(state: AppState) -> usize {
         // screen it was opened from.
         AppState::SelectCookies => 1,
         AppState::History => 1,
+        // Panels borrow the bar of the screen they were opened from; these
+        // values only stand in when there is no screen underneath.
+        AppState::Prefs
+        | AppState::Shortcuts
+        | AppState::ProfileName
+        | AppState::Monitor
+        | AppState::MonitorInput
+        | AppState::Stats => 1,
     }
 }
 
 fn panel(title: String) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(BORDER))
+        .border_style(Style::default().fg(border_colour()))
         .title(Span::styled(
             format!(" {} ", title),
             Style::default()
-                .fg(ACCENT_SOFT)
+                .fg(accent_soft())
                 .add_modifier(Modifier::BOLD),
         ))
 }
@@ -1969,28 +2179,28 @@ fn key_hint(label: &str, text: &str) -> Vec<Span<'static>> {
             format!(" {} ", label),
             Style::default()
                 .fg(Color::Black)
-                .bg(ACCENT)
+                .bg(accent())
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" {} ", text), Style::default().fg(MUTED)),
+        Span::styled(format!(" {} ", text), Style::default().fg(muted())),
     ]
 }
 
 fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(BORDER))
+        .border_style(Style::default().fg(border_colour()))
         .title(Line::from(vec![
             Span::styled(
                 " YTDL-TUI ",
                 Style::default()
                     .fg(Color::Black)
-                    .bg(ACCENT)
+                    .bg(accent())
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!(" v{} ", env!("CARGO_PKG_VERSION")),
-                Style::default().fg(ACCENT_SOFT),
+                Style::default().fg(accent_soft()),
             ),
         ]));
     let inner = block.inner(area);
@@ -2001,11 +2211,17 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
         .constraints([Constraint::Min(24), Constraint::Length(26)])
         .split(inner);
 
-    // The picker borrows the bar of the screen it was opened from.
-    let bar_state = if app.state == AppState::SelectCookies {
-        app.cookies_return
-    } else {
-        app.state
+    // A panel borrows the bar of the screen it was opened from.
+    let bar_state = match app.state {
+        AppState::SelectCookies => app.cookies_return,
+        AppState::History => app.history_return,
+        AppState::Prefs
+        | AppState::Shortcuts
+        | AppState::ProfileName
+        | AppState::Monitor
+        | AppState::MonitorInput
+        | AppState::Stats => app.panel_return,
+        other => other,
     };
     let current = step_index(bar_state);
     let mut chips: Vec<Span> = Vec::new();
@@ -2013,12 +2229,12 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
         let style = if index == current {
             Style::default()
                 .fg(Color::Black)
-                .bg(ACCENT)
+                .bg(accent())
                 .add_modifier(Modifier::BOLD)
         } else if index < current {
-            Style::default().fg(OK)
+            Style::default().fg(ok_colour())
         } else {
-            Style::default().fg(MUTED)
+            Style::default().fg(muted())
         };
         let label = if index == current {
             format!(" {} {} ", index + 1, name)
@@ -2027,29 +2243,24 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
         };
         chips.push(Span::styled(label, style));
         if index + 1 < STEP_NAMES.len() {
-            chips.push(Span::styled("›", Style::default().fg(BORDER)));
+            chips.push(Span::styled("›", Style::default().fg(border_colour())));
         }
     }
     f.render_widget(Paragraph::new(Line::from(chips)), parts[0]);
 
     let right = Paragraph::new(Line::from(vec![
-        Span::styled("step ", Style::default().fg(MUTED)),
+        Span::styled("step ", Style::default().fg(muted())),
         Span::styled(
             format!("{}/{} ", current + 1, STEP_NAMES.len()),
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         ),
     ]))
     .alignment(Alignment::Right);
     f.render_widget(right, parts[1]);
 }
 
-fn render_footer(
-    f: &mut ratatui::Frame,
-    area: Rect,
-    state: AppState,
-    cookie_choice: usize,
-    ui: &mut UiHits,
-) {
+fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits) {
+    let state = app.state;
     let hints: &[(&str, &str)] = match state {
         AppState::SelectDirectory => &[
             ("↑↓", "move"),
@@ -2107,17 +2318,44 @@ fn render_footer(
             ("Del", "remove"),
             ("Esc", "close"),
         ],
+        AppState::Prefs => &[
+            ("↑↓", "move"),
+            ("←→", "change"),
+            ("Enter", "open"),
+            ("Del", "remove profile"),
+            ("Esc", "close"),
+        ],
+        AppState::Shortcuts => &[("Enter", "rebind"), ("Del", "reset"), ("Esc", "back")],
+        AppState::ProfileName => &[("Enter", "save profile"), ("Esc", "back")],
+        AppState::Monitor => &[
+            ("↑↓", "move"),
+            ("Enter", "check / tick"),
+            ("Space", "tick"),
+            ("d", "download"),
+            ("a", "add feed"),
+            ("x", "forget"),
+            ("Tab", "new videos"),
+            ("Esc", "close"),
+        ],
+        AppState::MonitorInput => &[("Enter", "watch this link"), ("Esc", "back")],
+        AppState::Stats => &[("Esc", "close")],
     };
 
     let mut buttons: Vec<(String, Action)> = Vec::new();
     if !matches!(state, AppState::Queue | AppState::FetchingMetadata) {
         buttons.push((
-            format!("cookies: {}", cookie_label(cookie_choice)),
+            format!("cookies: {}", cookie_label(app.cookie_choice)),
             Action::Cookies,
         ));
     }
     let per_state: Vec<(&str, Action)> = match state {
-        AppState::SelectDirectory => vec![("quit", Action::Quit), ("use folder", Action::Confirm)],
+        AppState::SelectDirectory => {
+            if app.dir_purpose {
+                vec![("cancel", Action::Quit), ("use folder", Action::Confirm)]
+            } else {
+                vec![("quit", Action::Quit), ("use folder", Action::Confirm)]
+            }
+        }
         AppState::InputQuery => vec![("back", Action::Back), ("fetch", Action::Confirm)],
         AppState::FetchingMetadata => vec![("cancel", Action::Back)],
         AppState::SelectVideos => vec![
@@ -2156,10 +2394,30 @@ fn render_footer(
             ("remove", Action::HistoryRemove),
             ("close", Action::Back),
         ],
+        AppState::Prefs => vec![("close", Action::Back)],
+        AppState::Shortcuts => vec![("back", Action::Back)],
+        AppState::ProfileName => vec![("back", Action::Back), ("save", Action::Confirm)],
+        AppState::Monitor => vec![
+            ("add feed", Action::MonitorAdd),
+            ("check", Action::MonitorCheck),
+            ("new videos", Action::MonitorView),
+            ("download", Action::MonitorDownload),
+            ("close", Action::Back),
+        ],
+        AppState::MonitorInput => vec![("back", Action::Back), ("add", Action::Confirm)],
+        AppState::Stats => vec![("close", Action::Back)],
     };
     if !matches!(
         state,
-        AppState::History | AppState::Queue | AppState::FetchingMetadata
+        AppState::History
+            | AppState::Queue
+            | AppState::FetchingMetadata
+            | AppState::Prefs
+            | AppState::Stats
+            | AppState::Monitor
+            | AppState::Shortcuts
+            | AppState::ProfileName
+            | AppState::MonitorInput
     ) {
         buttons.push(("history".to_string(), Action::History));
     }
@@ -2179,7 +2437,7 @@ fn render_footer(
     f.render_widget(
         Block::default()
             .borders(Borders::TOP)
-            .border_style(Style::default().fg(BORDER)),
+            .border_style(Style::default().fg(border_colour())),
         area,
     );
 
@@ -2200,10 +2458,10 @@ fn render_footer(
         let style = if ui.is_hovered(*action) {
             Style::default()
                 .fg(Color::Black)
-                .bg(ACCENT)
+                .bg(accent())
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(ACCENT_SOFT).bg(CHIP_BG)
+            Style::default().fg(accent_soft()).bg(chip_bg())
         };
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(format!(" {} ", label), style))),
@@ -2253,7 +2511,7 @@ fn render_rows(
         block = block.title(
             Line::from(Span::styled(
                 format!("{} ", right),
-                Style::default().fg(MUTED),
+                Style::default().fg(muted()),
             ))
             .alignment(Alignment::Right),
         );
@@ -2265,7 +2523,7 @@ fn render_rows(
     if total == 0 {
         items.push(ListItem::new(Line::from(Span::styled(
             "  nothing here yet",
-            Style::default().fg(MUTED),
+            Style::default().fg(muted()),
         ))));
     } else {
         let sel = selected.unwrap_or(0);
@@ -2283,15 +2541,15 @@ fn render_rows(
             let mut spans: Vec<Span> = Vec::with_capacity(rows[index].spans.len() + 1);
             spans.push(Span::styled(
                 if is_selected { "▸ " } else { "  " },
-                Style::default().fg(ACCENT),
+                Style::default().fg(accent()),
             ));
             spans.extend(rows[index].spans.iter().cloned());
 
             let mut item = ListItem::new(Line::from(spans));
             if is_selected {
-                item = item.style(Style::default().bg(CHIP_BG));
+                item = item.style(Style::default().bg(chip_bg()));
             } else if ui.is_hovered(Action::Row(index)) {
-                item = item.style(Style::default().bg(HOVER_BG));
+                item = item.style(Style::default().bg(hover_bg()));
             }
             items.push(item);
         }
@@ -2322,14 +2580,14 @@ fn render_options(
             Line::from(vec![
                 Span::styled(
                     if active { "● " } else { "○ " },
-                    Style::default().fg(if active { ACCENT } else { MUTED }),
+                    Style::default().fg(if active { accent() } else { muted() }),
                 ),
                 Span::styled(
                     (*label).to_string(),
                     if active {
-                        Style::default().fg(TEXT).add_modifier(Modifier::BOLD)
+                        Style::default().fg(text_colour()).add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(MUTED)
+                        Style::default().fg(muted())
                     },
                 ),
             ])
@@ -2349,8 +2607,8 @@ fn render_options(
 
     let description = descriptions.get(selected).copied().unwrap_or_default();
     let detail = Paragraph::new(Line::from(vec![
-        Span::styled(" why · ", Style::default().fg(ACCENT_SOFT)),
-        Span::styled(description.to_string(), Style::default().fg(MUTED)),
+        Span::styled(" why · ", Style::default().fg(accent_soft())),
+        Span::styled(description.to_string(), Style::default().fg(muted())),
     ]))
     .wrap(Wrap { trim: false })
     .block(panel(" Selection detail ".to_string()));
@@ -2368,14 +2626,14 @@ fn render_input_panel(
         Line::from(vec![
             Span::styled(
                 placeholder.to_string(),
-                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                Style::default().fg(muted()).add_modifier(Modifier::ITALIC),
             ),
-            Span::styled("▏", Style::default().fg(ACCENT)),
+            Span::styled("▏", Style::default().fg(accent())),
         ])
     } else {
         Line::from(vec![
-            Span::styled(value.to_string(), Style::default().fg(TEXT)),
-            Span::styled("▏", Style::default().fg(ACCENT)),
+            Span::styled(value.to_string(), Style::default().fg(text_colour())),
+            Span::styled("▏", Style::default().fg(accent())),
         ])
     };
 
@@ -2415,8 +2673,8 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                         .to_string_lossy()
                         .to_string();
                     Line::from(vec![
-                        Span::styled("dir  ", Style::default().fg(BORDER)),
-                        Span::styled(format!("{}/", name), Style::default().fg(TEXT)),
+                        Span::styled("dir  ", Style::default().fg(border_colour())),
+                        Span::styled(format!("{}/", name), Style::default().fg(text_colour())),
                     ])
                 })
                 .collect();
@@ -2427,10 +2685,15 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             } else {
                 Some(app.dir_selected_index)
             };
+            let title = if app.dir_purpose {
+                format!(" Default download folder: {} ", app.current_dir.display())
+            } else {
+                format!(" Save files to: {} ", app.current_dir.display())
+            };
             render_rows(
                 f,
                 body,
-                format!(" Save files to: {} ", app.current_dir.display()),
+                title,
                 Some(format!("{} folders", total)),
                 rows,
                 selected,
@@ -2466,9 +2729,9 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 .map(|index| {
                     let entry = &app.history[*index];
                     let (mark, colour) = if entry.ok {
-                        ("✓ ", OK)
+                        ("✓ ", ok_colour())
                     } else {
-                        ("✗ ", ACCENT)
+                        ("✗ ", accent())
                     };
                     let detail = if entry.ok {
                         if entry.file_exists() {
@@ -2481,11 +2744,11 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                     };
                     Line::from(vec![
                         Span::styled(mark, Style::default().fg(colour)),
-                        Span::styled(entry.title.clone(), Style::default().fg(TEXT)),
-                        Span::styled(format!("  {}", detail), Style::default().fg(MUTED)),
+                        Span::styled(entry.title.clone(), Style::default().fg(text_colour())),
+                        Span::styled(format!("  {}", detail), Style::default().fg(muted())),
                         Span::styled(
                             format!("  {}", history::ago(entry.when)),
-                            Style::default().fg(ACCENT_SOFT),
+                            Style::default().fg(accent_soft()),
                         ),
                     ])
                 })
@@ -2542,9 +2805,9 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
             let status = Paragraph::new(text)
                 .wrap(Wrap { trim: true })
                 .style(if has_error {
-                    Style::default().fg(ACCENT)
+                    Style::default().fg(accent())
                 } else {
-                    Style::default().fg(MUTED)
+                    Style::default().fg(muted())
                 })
                 .block(panel(
                     if has_error { " Error " } else { " Ready " }.to_string(),
@@ -2575,10 +2838,10 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 ])
                 .split(body);
             let info = Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {} ", frame), Style::default().fg(ACCENT)),
+                Span::styled(format!(" {} ", frame), Style::default().fg(accent())),
                 Span::styled(
                     "asking yt-dlp what is behind this link…",
-                    Style::default().fg(TEXT),
+                    Style::default().fg(text_colour()),
                 ),
             ]))
             .block(panel(" Metadata lookup ".to_string()));
@@ -2598,16 +2861,16 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                         Line::from(vec![
                             Span::styled(
                                 if video.selected { "✓ " } else { "· " },
-                                Style::default().fg(if video.selected { OK } else { MUTED }),
+                                Style::default().fg(if video.selected { ok_colour() } else { muted() }),
                             ),
-                            Span::styled(video.title.clone(), Style::default().fg(TEXT)),
+                            Span::styled(video.title.clone(), Style::default().fg(text_colour())),
                             Span::styled(
                                 format!("   {}", video.uploader),
-                                Style::default().fg(MUTED),
+                                Style::default().fg(muted()),
                             ),
                             Span::styled(
                                 format!("  {}", video.duration),
-                                Style::default().fg(ACCENT_SOFT),
+                                Style::default().fg(accent_soft()),
                             ),
                         ])
                     })
@@ -2654,8 +2917,8 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
 
             let preview = format!("{}/<title>.mp4", app.custom_folder_input.trim());
             let note = Paragraph::new(Line::from(vec![
-                Span::styled(" path preview · ", Style::default().fg(ACCENT_SOFT)),
-                Span::styled(preview, Style::default().fg(MUTED)),
+                Span::styled(" path preview · ", Style::default().fg(accent_soft())),
+                Span::styled(preview, Style::default().fg(muted())),
             ]))
             .wrap(Wrap { trim: true })
             .block(panel(" Where the files land ".to_string()));
@@ -2764,8 +3027,8 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                         "size unknown".to_string()
                     };
                     rows.push(Line::from(vec![
-                        Span::styled(estimate.title.clone(), Style::default().fg(TEXT)),
-                        Span::styled(format!("  {}", detail), Style::default().fg(MUTED)),
+                        Span::styled(estimate.title.clone(), Style::default().fg(text_colour())),
+                        Span::styled(format!("  {}", detail), Style::default().fg(muted())),
                     ]));
                 }
                 let total = if known {
@@ -2825,12 +3088,12 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                     .iter()
                     .map(|job| {
                         let (colour, mark) = match job.state {
-                            queue::JobState::Queued => (MUTED, "· "),
-                            queue::JobState::Running => (ACCENT, "▶ "),
-                            queue::JobState::Paused => (ACCENT_SOFT, "‖ "),
-                            queue::JobState::Done => (OK, "✓ "),
-                            queue::JobState::Failed => (ACCENT, "✗ "),
-                            queue::JobState::Canceled => (MUTED, "× "),
+                            queue::JobState::Queued => (muted(), "· "),
+                            queue::JobState::Running => (accent(), "▶ "),
+                            queue::JobState::Paused => (accent_soft(), "‖ "),
+                            queue::JobState::Done => (ok_colour(), "✓ "),
+                            queue::JobState::Failed => (accent(), "✗ "),
+                            queue::JobState::Canceled => (muted(), "× "),
                         };
                         Line::from(vec![
                             Span::styled(mark, Style::default().fg(colour)),
@@ -2838,10 +3101,10 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                                 format!("{:<8}", job.state.label()),
                                 Style::default().fg(colour),
                             ),
-                            Span::styled(job.spec.title.clone(), Style::default().fg(TEXT)),
+                            Span::styled(job.spec.title.clone(), Style::default().fg(text_colour())),
                             Span::styled(
                                 format!("  {}", job.summary()),
-                                Style::default().fg(MUTED),
+                                Style::default().fg(muted()),
                             ),
                         ])
                     })
@@ -2861,15 +3124,15 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                             .rev()
                             .map(|line| {
                                 let style = if line.starts_with("ERR:") {
-                                    Style::default().fg(ACCENT)
-                                } else if line.starts_with("WARN:") {
-                                    Style::default().fg(WARN)
+                                    Style::default().fg(accent())
+                                } else if line.starts_with("warn_colour():") {
+                                    Style::default().fg(warn_colour())
                                 } else if line.starts_with("[download]") {
-                                    Style::default().fg(MUTED)
+                                    Style::default().fg(muted())
                                 } else if line.starts_with('[') {
-                                    Style::default().fg(ACCENT_SOFT)
+                                    Style::default().fg(accent_soft())
                                 } else {
-                                    Style::default().fg(TEXT)
+                                    Style::default().fg(text_colour())
                                 };
                                 Line::from(Span::styled(line.clone(), style))
                             })
@@ -2923,8 +3186,1193 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                 &mut ui_hits,
             );
         }
+        AppState::Prefs => {
+            let lines = prefs_lines(app);
+            let rows: Vec<Line<'static>> = lines
+                .iter()
+                .map(|line| {
+                    Line::from(vec![
+                        Span::styled(format!("{:<18}", line.label), Style::default().fg(muted())),
+                        Span::styled(
+                            line.value.clone(),
+                            Style::default()
+                                .fg(text_colour())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(format!("   {}", line.note), Style::default().fg(muted())),
+                    ])
+                })
+                .collect();
+            let total = rows.len();
+            let selected = if total == 0 {
+                None
+            } else {
+                Some(app.prefs_selected.min(total - 1))
+            };
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(4), Constraint::Length(3)])
+                .split(body);
+            render_rows(
+                f,
+                parts[0],
+                format!(" Preferences · saved to {} ", prefs::path().display()),
+                Some(format!("{}/{}", selected.unwrap_or(0) + 1, total)),
+                rows,
+                selected,
+                &mut ui_hits,
+            );
+            let note = if app.prefs_note.is_empty() {
+                "←/→ change a value · Enter opens the row · Del removes a profile".to_string()
+            } else {
+                app.prefs_note.clone()
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(note, Style::default().fg(muted()))))
+                    .wrap(Wrap { trim: true })
+                    .block(panel(" Notes ".to_string())),
+                parts[1],
+            );
+        }
+        AppState::Shortcuts => {
+            let rows: Vec<Line<'static>> = prefs::Shortcut::ALL
+                .iter()
+                .map(|shortcut| {
+                    Line::from(vec![
+                        Span::styled(
+                            format!(" {} ", app.prefs.shortcuts.get(*shortcut)),
+                            Style::default()
+                                .fg(Color::Black)
+                                .bg(accent())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("  {:<22}", shortcut.label()),
+                            Style::default().fg(text_colour()),
+                        ),
+                        Span::styled(
+                            format!(" default {}", shortcut.default_key()),
+                            Style::default().fg(muted()),
+                        ),
+                    ])
+                })
+                .collect();
+            let total = prefs::Shortcut::ALL.len();
+            let selected = Some(app.shortcut_selected.min(total - 1));
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(4), Constraint::Length(3)])
+                .split(body);
+            let title = if app.capturing_shortcut {
+                " Keyboard shortcuts · press the new key… ".to_string()
+            } else {
+                " Keyboard shortcuts · Enter to rebind ".to_string()
+            };
+            render_rows(
+                f,
+                parts[0],
+                title,
+                Some(format!("{}/{}", selected.unwrap_or(0) + 1, total)),
+                rows,
+                selected,
+                &mut ui_hits,
+            );
+            let note = if app.prefs_note.is_empty() {
+                "A key opens its panel from any screen except where text is being typed."
+                    .to_string()
+            } else {
+                app.prefs_note.clone()
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(note, Style::default().fg(muted()))))
+                    .wrap(Wrap { trim: true })
+                    .block(panel(" Keys ".to_string())),
+                parts[1],
+            );
+        }
+        AppState::ProfileName => {
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(3), Constraint::Min(4)])
+                .split(body);
+            render_input_panel(
+                f,
+                parts[0],
+                " Name the profile ",
+                &app.profile_name_input,
+                "type a profile name",
+            );
+            let choice = format_choice(app);
+            let plan = formats::plan(choice);
+            let note = format!(
+                "{} · {} · {}",
+                plan.summary(&choice),
+                app.folder_structures
+                    .get(app.folder_structure_index)
+                    .copied()
+                    .unwrap_or("No subfolder"),
+                app.extras_options
+                    .get(app.extras_option_index)
+                    .copied()
+                    .unwrap_or("None"),
+            );
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(note, Style::default().fg(muted()))))
+                    .wrap(Wrap { trim: true })
+                    .block(panel(" What the profile stores ".to_string())),
+                parts[1],
+            );
+        }
+        AppState::Monitor => {
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(4), Constraint::Length(3)])
+                .split(body);
+
+            if app.monitor_view == 0 {
+                let rows: Vec<Line<'static>> = app
+                    .feeds
+                    .iter()
+                    .map(|feed| {
+                        let new = feed.pending.len();
+                        let when = if feed.last_check == 0 {
+                            "never checked".to_string()
+                        } else {
+                            format!("checked {}", history::ago(feed.last_check))
+                        };
+                        let detail = if feed.last_error.is_empty() {
+                            format!("{} · {} new", feed.kind, new)
+                        } else {
+                            feed.last_error.clone()
+                        };
+                        Line::from(vec![
+                            Span::styled(
+                                if new > 0 { "● " } else { "○ " },
+                                Style::default().fg(if new > 0 { accent() } else { muted() }),
+                            ),
+                            Span::styled(feed.name.clone(), Style::default().fg(text_colour())),
+                            Span::styled(
+                                format!("  {}", detail),
+                                Style::default().fg(if feed.last_error.is_empty() {
+                                    muted()
+                                } else {
+                                    accent()
+                                }),
+                            ),
+                            Span::styled(format!("  {}", when), Style::default().fg(accent_soft())),
+                        ])
+                    })
+                    .collect();
+                let total = rows.len();
+                let selected = if total == 0 {
+                    None
+                } else {
+                    Some(app.monitor_selected.min(total - 1))
+                };
+                render_rows(
+                    f,
+                    parts[0],
+                    format!(
+                        " Watching · {} feed{} ",
+                        total,
+                        if total == 1 { "" } else { "s" }
+                    ),
+                    Some(if app.monitor_checking.load(Ordering::Relaxed) {
+                        "checking…".to_string()
+                    } else {
+                        "Enter checks".to_string()
+                    }),
+                    rows,
+                    selected,
+                    &mut ui_hits,
+                );
+            } else {
+                let feed = app.feeds.get(app.monitor_selected);
+                let mut rows: Vec<Line<'static>> = Vec::new();
+                if let Some(feed) = feed {
+                    for video in &feed.pending {
+                        let already = already_downloaded(&app.history, &app.queue, &video.url, &video.title);
+                        rows.push(Line::from(vec![
+                            Span::styled(
+                                if video.selected { "✓ " } else { "· " },
+                                Style::default().fg(if video.selected {
+                                    ok_colour()
+                                } else {
+                                    muted()
+                                }),
+                            ),
+                            Span::styled(video.title.clone(), Style::default().fg(text_colour())),
+                            Span::styled(
+                                format!("  found {}", history::ago(video.found)),
+                                Style::default().fg(accent_soft()),
+                            ),
+                            Span::styled(
+                                if already {
+                                    "  already downloaded".to_string()
+                                } else {
+                                    String::new()
+                                },
+                                Style::default().fg(ok_colour()),
+                            ),
+                        ]));
+                    }
+                }
+                let total = rows.len();
+                let selected = if total == 0 {
+                    None
+                } else {
+                    Some(app.monitor_pending_selected.min(total - 1))
+                };
+                render_rows(
+                    f,
+                    parts[0],
+                    format!(
+                        " New uploads · {} ",
+                        feed.map(|feed| feed.name.clone()).unwrap_or_default()
+                    ),
+                    Some(format!("{} new", total)),
+                    rows,
+                    selected,
+                    &mut ui_hits,
+                );
+            }
+
+            let note = if app.monitor_note.is_empty() {
+                "Enter checks the highlighted feed · Tab lists the uploads it found".to_string()
+            } else {
+                app.monitor_note.clone()
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(note, Style::default().fg(muted()))))
+                    .wrap(Wrap { trim: true })
+                    .block(panel(" Watch list ".to_string())),
+                parts[1],
+            );
+        }
+        AppState::MonitorInput => {
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(3), Constraint::Min(4)])
+                .split(body);
+            render_input_panel(
+                f,
+                parts[0],
+                " Channel or playlist link to watch ",
+                &app.monitor_input,
+                "paste a channel, playlist or feed link",
+            );
+            let note = "Checking a feed only lists its uploads; nothing downloads until you ask.";
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    note.to_string(),
+                    Style::default().fg(muted()),
+                )))
+                .wrap(Wrap { trim: true })
+                .block(panel(" Watch list ".to_string())),
+                parts[1],
+            );
+        }
+        AppState::Stats => {
+            let rows = stats_lines(app);
+            let total = rows.len();
+            render_rows(
+                f,
+                body,
+                " Download statistics ".to_string(),
+                Some(format!("{} lines", total)),
+                rows,
+                None,
+                &mut ui_hits,
+            );
+        }
     }
 
-    render_footer(f, chunks[2], app.state, app.cookie_choice, &mut ui_hits);
+    render_footer(f, chunks[2], app, &mut ui_hits);
     app.hit_areas = ui_hits.areas;
+}
+
+// ---------------------------------------------------------------------------
+// Preferences, profiles and shortcuts
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// Keys are only shortcuts where nothing is being typed.
+    fn shortcuts_allowed(&self) -> bool {
+        !matches!(
+            self.state,
+            AppState::InputQuery
+                | AppState::InputCustomFolder
+                | AppState::FetchingMetadata
+                | AppState::History
+                | AppState::MonitorInput
+                | AppState::Shortcuts
+        )
+    }
+
+    /// Applies the saved defaults: theme, start folder, format and extras.
+    fn apply_prefs(&mut self) {
+        prefs::set_theme(self.prefs.theme);
+        if !self.prefs.default_dir.is_empty() {
+            let dir = PathBuf::from(&self.prefs.default_dir);
+            if dir.is_dir() {
+                self.current_dir = dir;
+            }
+        }
+        self.format_index = self.prefs.container.min(self.formats.len().saturating_sub(1));
+        apply_container_choice(self);
+        self.quality_index = self
+            .prefs
+            .quality
+            .min(self.qualities.len().saturating_sub(1));
+        self.vcodec_index = self
+            .vcodec_options
+            .iter()
+            .position(|codec| *codec == self.prefs.vcodec)
+            .unwrap_or(0);
+        self.acodec_index = self
+            .acodec_options
+            .iter()
+            .position(|codec| *codec == self.prefs.acodec)
+            .unwrap_or(0);
+        self.extras_option_index = self
+            .prefs
+            .extras
+            .min(self.extras_options.len().saturating_sub(1));
+    }
+}
+
+/// Panels are not steps of the wizard; opening one leaves the screen below it
+/// where it was.
+fn is_panel(state: AppState) -> bool {
+    matches!(state, AppState::Prefs | AppState::Stats | AppState::Monitor)
+}
+
+fn open_shortcut(app: &mut App, shortcut: prefs::Shortcut) {
+    match shortcut {
+        prefs::Shortcut::Cookies => {
+            if app.state == AppState::SelectCookies {
+                app.go_back();
+            } else {
+                open_cookies(app);
+            }
+        }
+        prefs::Shortcut::History => open_history(app),
+        prefs::Shortcut::Prefs => open_panel(app, AppState::Prefs),
+        prefs::Shortcut::Stats => open_panel(app, AppState::Stats),
+        prefs::Shortcut::Monitor => open_panel(app, AppState::Monitor),
+    }
+}
+
+fn open_panel(app: &mut App, panel: AppState) {
+    if app.state == panel {
+        app.go_back();
+        return;
+    }
+    if !is_panel(app.state) {
+        app.panel_return = app.state;
+    }
+    app.state = panel;
+    match panel {
+        AppState::Prefs => {
+            app.prefs_selected = 0;
+            app.prefs_note.clear();
+        }
+        AppState::Monitor => {
+            app.monitor_selected = 0;
+            app.monitor_pending_selected = 0;
+            app.monitor_view = 0;
+            app.monitor_note.clear();
+        }
+        _ => {}
+    }
+}
+
+fn bind_shortcut(app: &mut App, key: char) {
+    let key = key.to_ascii_lowercase();
+    let Some(action) = prefs::Shortcut::ALL.get(app.shortcut_selected).copied() else {
+        return;
+    };
+    if let Some(owner) = app.prefs.shortcuts.action_for(key) {
+        if owner != action {
+            app.prefs_note = format!("{} already opens {}", key, owner.label());
+            app.capturing_shortcut = false;
+            return;
+        }
+    }
+    app.prefs.shortcuts.set(action, key);
+    prefs::save(&app.prefs);
+    app.prefs_note = format!("{} now opens {}", key, action.label());
+    app.capturing_shortcut = false;
+}
+
+fn reset_shortcut(app: &mut App) {
+    let Some(action) = prefs::Shortcut::ALL.get(app.shortcut_selected).copied() else {
+        return;
+    };
+    let default = action.default_key();
+    app.prefs.shortcuts.set(action, default);
+    prefs::save(&app.prefs);
+    app.prefs_note = format!("{} is back on {}", action.label(), default);
+}
+
+/// One row of the preferences screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PrefsRow {
+    DefaultDir,
+    Container,
+    Quality,
+    VideoCodec,
+    AudioCodec,
+    Extras,
+    Theme,
+    Shortcuts,
+    SaveProfile,
+    Profile(usize),
+}
+
+fn prefs_rows(app: &App) -> Vec<PrefsRow> {
+    let mut rows = vec![
+        PrefsRow::DefaultDir,
+        PrefsRow::Container,
+        PrefsRow::Quality,
+    ];
+    if !formats::is_audio(app.format_index) {
+        rows.push(PrefsRow::VideoCodec);
+        rows.push(PrefsRow::AudioCodec);
+    }
+    rows.push(PrefsRow::Extras);
+    rows.push(PrefsRow::Theme);
+    rows.push(PrefsRow::Shortcuts);
+    rows.push(PrefsRow::SaveProfile);
+    for index in 0..app.prefs.profiles.len() {
+        rows.push(PrefsRow::Profile(index));
+    }
+    rows
+}
+
+/// What one line of the preferences screen shows.
+struct PrefsLine {
+    label: &'static str,
+    value: String,
+    note: String,
+}
+
+fn prefs_lines(app: &App) -> Vec<PrefsLine> {
+    prefs_rows(app)
+        .into_iter()
+        .map(|row| match row {
+            PrefsRow::DefaultDir => PrefsLine {
+                label: "Download folder",
+                value: if app.prefs.default_dir.is_empty() {
+                    "ask every run".to_string()
+                } else {
+                    app.prefs.default_dir.clone()
+                },
+                note: "Enter picks the folder new downloads start in".to_string(),
+            },
+            PrefsRow::Container => PrefsLine {
+                label: "Format",
+                value: formats::CONTAINERS
+                    .get(app.format_index)
+                    .copied()
+                    .unwrap_or("MP4")
+                    .to_string(),
+                note: "MP4, MKV, WebM or an audio-only format".to_string(),
+            },
+            PrefsRow::Quality => PrefsLine {
+                label: if formats::is_audio(app.format_index) {
+                    "Bitrate"
+                } else {
+                    "Resolution"
+                },
+                value: app
+                    .qualities
+                    .get(app.quality_index)
+                    .copied()
+                    .unwrap_or("Best available")
+                    .to_string(),
+                note: "Used by every new download".to_string(),
+            },
+            PrefsRow::VideoCodec => PrefsLine {
+                label: "Video codec",
+                value: formats::VIDEO_CODECS
+                    .get(app.vcodec_options.get(app.vcodec_index).copied().unwrap_or(0))
+                    .copied()
+                    .unwrap_or("Any codec")
+                    .to_string(),
+                note: "Only the codecs this container can hold".to_string(),
+            },
+            PrefsRow::AudioCodec => PrefsLine {
+                label: "Audio codec",
+                value: formats::AUDIO_CODECS
+                    .get(app.acodec_options.get(app.acodec_index).copied().unwrap_or(0))
+                    .copied()
+                    .unwrap_or("Any codec")
+                    .to_string(),
+                note: "Only the codecs this container can hold".to_string(),
+            },
+            PrefsRow::Extras => PrefsLine {
+                label: "Extras",
+                value: app
+                    .extras_options
+                    .get(app.extras_option_index)
+                    .copied()
+                    .unwrap_or("None")
+                    .to_string(),
+                note: "Subtitles and chapters, embedded on every download".to_string(),
+            },
+            PrefsRow::Theme => PrefsLine {
+                label: "Theme",
+                value: prefs::theme_name(app.prefs.theme).to_string(),
+                note: "Colours of the whole interface".to_string(),
+            },
+            PrefsRow::Shortcuts => PrefsLine {
+                label: "Keyboard shortcuts",
+                value: "customize".to_string(),
+                note: "The keys that open each panel".to_string(),
+            },
+            PrefsRow::SaveProfile => PrefsLine {
+                label: "Save as profile",
+                value: "new profile".to_string(),
+                note: "Stores the current format, layout and extras under a name".to_string(),
+            },
+            PrefsRow::Profile(index) => {
+                let profile = &app.prefs.profiles[index];
+                let choice = formats::Choice {
+                    container: profile.container,
+                    quality: profile.quality,
+                    vcodec: profile.vcodec,
+                    acodec: profile.acodec,
+                };
+                PrefsLine {
+                    label: "Profile",
+                    value: profile.name.clone(),
+                    note: formats::plan(choice).summary(&choice),
+                }
+            }
+        })
+        .collect()
+}
+
+fn prefs_activate_current(app: &mut App) {
+    let index = app.prefs_selected;
+    prefs_activate_index(app, index);
+}
+
+fn prefs_activate_index(app: &mut App, index: usize) {
+    let Some(row) = prefs_rows(app).get(index).copied() else {
+        return;
+    };
+    prefs_activate(app, row);
+}
+
+fn prefs_activate(app: &mut App, row: PrefsRow) {
+    match row {
+        PrefsRow::DefaultDir => {
+            app.dir_purpose = true;
+            app.prefs_note = "Pick the folder new downloads start in".to_string();
+            app.state = AppState::SelectDirectory;
+        }
+        PrefsRow::Shortcuts => {
+            app.shortcut_selected = 0;
+            app.capturing_shortcut = false;
+            app.state = AppState::Shortcuts;
+        }
+        PrefsRow::SaveProfile => {
+            app.profile_name_input.clear();
+            app.state = AppState::ProfileName;
+        }
+        PrefsRow::Profile(index) => apply_profile(app, index),
+        change => prefs_cycle(app, change, true),
+    }
+}
+
+fn prefs_cycle(app: &mut App, row: PrefsRow, forward: bool) {
+    match row {
+        PrefsRow::Container => {
+            app.format_index = next_index(app.format_index, app.formats.len(), forward);
+            apply_container_choice(app);
+        }
+        PrefsRow::Quality => {
+            app.quality_index = next_index(app.quality_index, app.qualities.len(), forward);
+        }
+        PrefsRow::VideoCodec => {
+            app.vcodec_index = next_index(app.vcodec_index, app.vcodec_options.len(), forward);
+        }
+        PrefsRow::AudioCodec => {
+            app.acodec_index = next_index(app.acodec_index, app.acodec_options.len(), forward);
+        }
+        PrefsRow::Extras => {
+            app.extras_option_index =
+                next_index(app.extras_option_index, app.extras_options.len(), forward);
+        }
+        PrefsRow::Theme => {
+            app.prefs.theme = next_index(app.prefs.theme, prefs::THEMES.len(), forward);
+            prefs::set_theme(app.prefs.theme);
+        }
+        _ => return,
+    }
+    sync_prefs_from_wizard(app);
+    prefs::save(&app.prefs);
+}
+
+/// Copies the wizard's picks into the saved preferences, so the next run starts
+/// with the same format.
+fn sync_prefs_from_wizard(app: &mut App) {
+    app.prefs.container = app.format_index;
+    app.prefs.quality = app.quality_index;
+    app.prefs.vcodec = app
+        .vcodec_options
+        .get(app.vcodec_index)
+        .copied()
+        .unwrap_or(0);
+    app.prefs.acodec = app
+        .acodec_options
+        .get(app.acodec_index)
+        .copied()
+        .unwrap_or(0);
+    app.prefs.extras = app.extras_option_index;
+    prefs::save(&app.prefs);
+}
+
+fn apply_profile(app: &mut App, index: usize) {
+    let Some(profile) = app.prefs.profiles.get(index).cloned() else {
+        return;
+    };
+    let choice = formats::Choice {
+        container: profile.container,
+        quality: profile.quality,
+        vcodec: profile.vcodec,
+        acodec: profile.acodec,
+    };
+    let summary = formats::plan(choice).summary(&choice);
+
+    app.format_index = profile.container.min(app.formats.len().saturating_sub(1));
+    apply_container_choice(app);
+    app.quality_index = profile
+        .quality
+        .min(app.qualities.len().saturating_sub(1));
+    app.vcodec_index = app
+        .vcodec_options
+        .iter()
+        .position(|codec| *codec == profile.vcodec)
+        .unwrap_or(0);
+    app.acodec_index = app
+        .acodec_options
+        .iter()
+        .position(|codec| *codec == profile.acodec)
+        .unwrap_or(0);
+    app.extras_option_index = profile.extras.min(app.extras_options.len().saturating_sub(1));
+    app.folder_structure_index = profile
+        .folder_structure
+        .min(app.folder_structures.len().saturating_sub(1));
+    app.prefix_option_index = profile.prefix.min(app.prefix_options.len().saturating_sub(1));
+    sync_prefs_from_wizard(app);
+    app.prefs_note = format!("Applied \"{}\" · {}", profile.name, summary);
+}
+
+fn save_profile(app: &mut App) {
+    let name = app.profile_name_input.trim().to_string();
+    if name.is_empty() {
+        return;
+    }
+    let profile = prefs::Profile {
+        name: name.clone(),
+        container: app.format_index,
+        quality: app.quality_index,
+        vcodec: app
+            .vcodec_options
+            .get(app.vcodec_index)
+            .copied()
+            .unwrap_or(0),
+        acodec: app
+            .acodec_options
+            .get(app.acodec_index)
+            .copied()
+            .unwrap_or(0),
+        extras: app.extras_option_index,
+        folder_structure: app.folder_structure_index,
+        prefix: app.prefix_option_index,
+    };
+    if let Some(existing) = app
+        .prefs
+        .profiles
+        .iter_mut()
+        .find(|saved| saved.name.eq_ignore_ascii_case(&name))
+    {
+        *existing = profile;
+    } else {
+        app.prefs.profiles.push(profile);
+    }
+    prefs::save(&app.prefs);
+    app.prefs_note = format!("Saved profile \"{}\"", name);
+    app.profile_name_input.clear();
+    let last = prefs_rows(app).len().saturating_sub(1);
+    app.prefs_selected = last;
+    app.state = AppState::Prefs;
+}
+
+fn prefs_remove_profile(app: &mut App) {
+    let Some(PrefsRow::Profile(index)) = prefs_rows(app).get(app.prefs_selected).copied() else {
+        app.prefs_note = "Highlight a profile to remove it".to_string();
+        return;
+    };
+    if index < app.prefs.profiles.len() {
+        let removed = app.prefs.profiles.remove(index);
+        prefs::save(&app.prefs);
+        app.prefs_note = format!("Removed profile \"{}\"", removed.name);
+        app.prefs_selected = app.prefs_selected.saturating_sub(1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Watch list
+// ---------------------------------------------------------------------------
+
+/// The queue entry for one video, using the wizard's current settings.
+fn job_spec(app: &App, title: &str, url: &str, index: usize) -> queue::JobSpec {
+    let plan = formats::plan(format_choice(app));
+    let file_prefix = match app.prefix_option_index {
+        1 => format!("{:02} - ", index + 1),
+        2 => "%(upload_date)s_".to_string(),
+        _ => String::new(),
+    };
+    let custom_folder_name = app.custom_folder_input.trim().to_string();
+    let folder_prefix = match app.folder_structure_index {
+        1 => "%(playlist_title,uploader)s/".to_string(),
+        2 => "%(uploader)s/".to_string(),
+        3 => "%(upload_date>%Y)s/".to_string(),
+        4 if !custom_folder_name.is_empty() => format!("{}/", custom_folder_name),
+        _ => String::new(),
+    };
+
+    queue::JobSpec {
+        title: title.to_string(),
+        url: url.to_string(),
+        dir: app.current_dir.clone(),
+        template: format!(
+            "{}{}%(title)s.{}",
+            folder_prefix, file_prefix, plan.container
+        ),
+        format: plan.format.clone(),
+        container: plan.container.to_string(),
+        audio_format: plan.audio_format.unwrap_or("").to_string(),
+        bitrate: plan.bitrate.clone(),
+        extras: app.extras_option_index,
+        cookies: app.cookie_choice,
+    }
+}
+
+/// Whether this link already has a file on disk, or a job working on it.
+fn already_downloaded(
+    history: &[history::Entry],
+    queue: &queue::Queue,
+    url: &str,
+    title: &str,
+) -> bool {
+    let on_disk = history.iter().any(|entry| {
+        entry.ok
+            && entry.file_exists()
+            && (entry.url == url || (!title.is_empty() && entry.title == title))
+    });
+    let in_queue = queue
+        .lock()
+        .map(|state| {
+            state.jobs.iter().any(|job| {
+                job.spec.url == url
+                    && !matches!(
+                        job.state,
+                        queue::JobState::Failed | queue::JobState::Canceled
+                    )
+            })
+        })
+        .unwrap_or(false);
+    on_disk || in_queue
+}
+
+fn check_feed(app: &mut App, index: usize) {
+    if app.monitor_checking.load(Ordering::Relaxed) {
+        app.monitor_note = "A check is already running…".to_string();
+        return;
+    }
+    let Some((url, name)) = app
+        .feeds
+        .get(index)
+        .map(|feed| (feed.url.clone(), feed.name.clone()))
+    else {
+        return;
+    };
+
+    app.monitor_checking.store(true, Ordering::Relaxed);
+    if let Ok(mut slot) = app.monitor_result.lock() {
+        *slot = None;
+    }
+    app.monitor_note = format!("Checking {}…", name);
+
+    let ytdlp = YTDLP_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("yt-dlp"));
+    let cookies = app.cookie_choice;
+    let result = Arc::clone(&app.monitor_result);
+    let checking = Arc::clone(&app.monitor_checking);
+
+    thread::spawn(move || {
+        let listed = watch::list_items(&url, &ytdlp, cookies);
+        if let Ok(mut slot) = result.lock() {
+            *slot = Some((index, listed));
+        }
+        checking.store(false, Ordering::Relaxed);
+    });
+}
+
+/// Moves a finished check into the feed it belongs to.
+fn poll_monitor(app: &mut App) {
+    let finished = app
+        .monitor_result
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some((index, listed)) = finished else {
+        return;
+    };
+
+    let mut note = String::new();
+    if let Some(feed) = app.feeds.get_mut(index) {
+        match listed {
+            Ok(items) => {
+                let new = feed.absorb(items);
+                feed.last_check = watch::now();
+                feed.last_error.clear();
+                note = if new == 0 {
+                    format!("{} · no new uploads", feed.name)
+                } else {
+                    format!(
+                        "{} · {} new upload{}",
+                        feed.name,
+                        new,
+                        if new == 1 { "" } else { "s" }
+                    )
+                };
+            }
+            Err(error) => {
+                feed.last_check = watch::now();
+                feed.last_error = error.clone();
+                note = error;
+            }
+        }
+    }
+
+    if !note.is_empty() {
+        watch::save(&app.feeds);
+        app.monitor_note = note;
+    }
+}
+
+fn monitor_add(app: &mut App) {
+    let url = app.monitor_input.trim().to_string();
+    if url.is_empty() {
+        app.monitor_note = "Type a channel or playlist link first".to_string();
+        app.state = AppState::Monitor;
+        return;
+    }
+    if app.feeds.iter().any(|feed| feed.url == url) {
+        app.monitor_note = "That link is already on the watch list".to_string();
+        app.state = AppState::Monitor;
+        return;
+    }
+
+    let name = watch::name_of(&url);
+    let kind = watch::kind_of(&url).to_string();
+    app.feeds.push(watch::Feed {
+        name: name.clone(),
+        url,
+        kind,
+        ..watch::Feed::default()
+    });
+    watch::save(&app.feeds);
+    app.monitor_input.clear();
+    app.monitor_view = 0;
+    app.monitor_pending_selected = 0;
+    app.monitor_selected = app.feeds.len().saturating_sub(1);
+    app.monitor_note = format!("Watching {} · Enter checks it for new uploads", name);
+    app.state = AppState::Monitor;
+}
+
+/// Enter on the watch list: check a feed, or tick an upload in the new list.
+fn monitor_open(app: &mut App) {
+    if app.monitor_view == 0 {
+        let index = app.monitor_selected;
+        check_feed(app, index);
+    } else {
+        monitor_toggle(app);
+    }
+}
+
+fn monitor_toggle(app: &mut App) {
+    if app.monitor_view == 0 {
+        return;
+    }
+    let feed_index = app.monitor_selected;
+    let cursor = app.monitor_pending_selected;
+    if let Some(feed) = app.feeds.get_mut(feed_index) {
+        if let Some(video) = feed.pending.get_mut(cursor) {
+            video.selected = !video.selected;
+        }
+    }
+}
+
+fn monitor_forget(app: &mut App) {
+    if app.monitor_view == 0 {
+        let index = app.monitor_selected;
+        if index < app.feeds.len() {
+            let removed = app.feeds.remove(index);
+            watch::save(&app.feeds);
+            app.monitor_note = format!("Stopped watching {}", removed.name);
+            app.monitor_selected = index.min(app.feeds.len().saturating_sub(1));
+        }
+        return;
+    }
+
+    let feed_index = app.monitor_selected;
+    let cursor = app.monitor_pending_selected;
+    let mut removed = None;
+    if let Some(feed) = app.feeds.get_mut(feed_index) {
+        if cursor < feed.pending.len() {
+            let video = feed.pending.remove(cursor);
+            app.monitor_pending_selected = cursor.min(feed.pending.len().saturating_sub(1));
+            removed = Some(video.title);
+        }
+    }
+    if let Some(title) = removed {
+        watch::save(&app.feeds);
+        app.monitor_note = format!("Forgot \"{}\"", title);
+    }
+}
+
+/// Queues the ticked uploads with the wizard's settings, skipping anything that
+/// is already downloaded or queued.
+fn monitor_download(app: &mut App) {
+    if app.monitor_view == 0 {
+        app.monitor_note = "Open the new videos view with Tab to download".to_string();
+        return;
+    }
+
+    let feed_index = app.monitor_selected;
+    let chosen: Vec<watch::NewVideo> = app
+        .feeds
+        .get(feed_index)
+        .map(|feed| {
+            feed.pending
+                .iter()
+                .filter(|video| video.selected)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if chosen.is_empty() {
+        app.monitor_note = "Nothing selected: Space ticks a video".to_string();
+        return;
+    }
+
+    let mut specs = Vec::new();
+    let mut handled = Vec::new();
+    let mut skipped = 0usize;
+    for (index, video) in chosen.iter().enumerate() {
+        if already_downloaded(&app.history, &app.queue, &video.url, &video.title) {
+            skipped += 1;
+            handled.push(video.id.clone());
+            continue;
+        }
+        specs.push(job_spec(app, &video.title, &video.url, index));
+        handled.push(video.id.clone());
+    }
+
+    let queued = specs.len();
+    if !specs.is_empty() {
+        app.queue_selected = queue::enqueue(&app.queue, specs);
+    }
+    if let Some(feed) = app.feeds.get_mut(feed_index) {
+        feed.pending.retain(|video| !handled.contains(&video.id));
+    }
+    watch::save(&app.feeds);
+    app.monitor_pending_selected = 0;
+    app.monitor_note = if skipped > 0 {
+        format!("Queued {} · skipped {} already downloaded", queued, skipped)
+    } else {
+        format!(
+            "Queued {} new upload{}",
+            queued,
+            if queued == 1 { "" } else { "s" }
+        )
+    };
+    if queued > 0 {
+        app.state = AppState::Queue;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Statistics
+// ---------------------------------------------------------------------------
+
+fn stats_lines(app: &App) -> Vec<Line<'static>> {
+    let mut rows: Vec<Line<'static>> = Vec::new();
+
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    let mut canceled = 0usize;
+    let mut running = 0usize;
+    let mut speed = 0.0f64;
+    let mut got = 0u64;
+    let mut total = 0u64;
+    let mut per_job: Vec<(String, stats::Progress)> = Vec::new();
+    {
+        let state = app.queue.lock().unwrap_or_else(|error| error.into_inner());
+        for job in state.jobs.iter() {
+            match job.state {
+                queue::JobState::Done => done += 1,
+                queue::JobState::Failed => failed += 1,
+                queue::JobState::Canceled => canceled += 1,
+                queue::JobState::Running => {
+                    running += 1;
+                    let progress = job.progress.lock().map(|slot| *slot).unwrap_or_default();
+                    speed += progress.speed.unwrap_or(0.0);
+                    got += progress.downloaded;
+                    if let Some(size) = progress.total {
+                        total += size;
+                    }
+                    per_job.push((job.spec.title.clone(), progress));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    rows.push(section("This session"));
+    rows.push(field(
+        "downloads",
+        format!("{} done · {} failed · {} canceled", done, failed, canceled),
+    ));
+    if running == 0 {
+        rows.push(field("in flight", "nothing running".to_string()));
+    } else {
+        let size = if total > 0 {
+            format!("{} of {}", stats::size_text(got), stats::size_text(total))
+        } else {
+            stats::size_text(got)
+        };
+        let eta = per_job
+            .iter()
+            .filter_map(|(_, progress)| progress.eta)
+            .max();
+        rows.push(field(
+            "in flight",
+            format!(
+                "{} running · {} · {}{}",
+                running,
+                stats::speed_text(speed),
+                size,
+                eta.map(|seconds| format!(
+                    " · about {} left",
+                    format_duration(seconds as f64)
+                ))
+                .unwrap_or_default()
+            ),
+        ));
+    }
+
+    rows.push(section("Lifetime"));
+    rows.push(field("since", date_text(app.lifetime.since)));
+    rows.push(field(
+        "downloads",
+        format!(
+            "{} done · {} failed",
+            app.lifetime.downloads, app.lifetime.failed
+        ),
+    ));
+    rows.push(field("written", stats::size_text(app.lifetime.bytes)));
+
+    if !per_job.is_empty() {
+        rows.push(section("Running now"));
+        for (title, progress) in per_job {
+            let speed = if progress.active() {
+                progress.speed.map(stats::speed_text)
+            } else {
+                None
+            };
+            let total_text = progress
+                .total
+                .map(stats::size_text)
+                .unwrap_or_else(|| "unknown".to_string());
+            rows.push(Line::from(vec![
+                Span::styled(
+                    format!("  {:<28}", truncate(&title, 28)),
+                    Style::default().fg(text_colour()),
+                ),
+                Span::styled(
+                    format!("{:>5.1}%", progress.percent),
+                    Style::default().fg(accent()),
+                ),
+                Span::styled(
+                    format!(
+                        "  {} · {} of {}{}",
+                        speed.unwrap_or_else(|| "—".to_string()),
+                        stats::size_text(progress.downloaded),
+                        total_text,
+                        progress
+                            .eta
+                            .map(|seconds| format!(
+                                " · {} left",
+                                format_duration(seconds as f64)
+                            ))
+                            .unwrap_or_default()
+                    ),
+                    Style::default().fg(muted()),
+                ),
+            ]));
+        }
+    }
+
+    rows
+}
+
+fn section(title: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        format!(" {} ", title.to_ascii_uppercase()),
+        Style::default()
+            .fg(accent_soft())
+            .add_modifier(Modifier::BOLD),
+    ))
+}
+
+fn field(label: &str, value: String) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!(" {:<12}", label), Style::default().fg(muted())),
+        Span::styled(value, Style::default().fg(text_colour())),
+    ])
+}
+
+fn truncate(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let mut short: String = text.chars().take(width.saturating_sub(1)).collect();
+    short.push('…');
+    short
+}
+
+/// `2026-12-06`, from Unix seconds, without pulling in a date library.
+fn date_text(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{:04}-{:02}-{:02}", year, month, day)
 }

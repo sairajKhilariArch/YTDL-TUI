@@ -81,7 +81,7 @@ For development, `cargo run` works the same way. Pre-built binaries are on the [
 
 ## 3. Step-by-step usage
 
-The TUI has nine steps, shown as tabs across the top. `Esc` goes back one step, `Ctrl+C` quits at any time. `c` opens the cookies picker from any screen that is not a text field (a `cookies: …` chip in the footer shows the current choice and opens it too).
+The TUI has eleven steps, shown as tabs across the top. `Esc` goes back one step, `Ctrl+C` quits at any time. `c`, `p`, `s` and `m` open the cookies picker, preferences, download statistics and watch list from any screen that is not a text field (the `cookies: …` chip in the footer shows the current choice and opens it too). All four keys can be changed on the preferences screen.
 
 Everything is clickable with the mouse as well:
 
@@ -159,17 +159,27 @@ Each item is downloaded individually, so for a single video "playlist title / ch
 
 ### Step 7 — Format
 
-- `MP4 (Video + Audio)`
-- `MP3 (Audio Only)`
+- `MP4`, `MKV` or `WebM` — video with audio, merged into one file
+- `MP3`, `M4A`, `FLAC` or `OPUS` — audio only
+
+MP4 holds H.264, H.265 and AV1 with AAC or MP3 audio, WebM holds VP9 or AV1 with Opus or Vorbis, and MKV accepts every codec. Audio formats are converted at the bitrate chosen on the next step; FLAC stays lossless.
 
 ### Step 8 — Quality
 
-For MP4: `Best`, `1080p`, `720p`, `480p`, `360p`.
-For MP3: `Best` (VBR) or `320 / 256 / 192 / 128 kbps`.
+For video: `Best available` up to 8K, or cap it at `2160p (4K)`, `1440p (2K)`, `1080p (Full HD)`, `720p (HD)`, `480p` or `360p`.
+For audio: `Best available` (VBR) or `320 / 256 / 192 / 128 kbps`.
 
-### Step 9 — Queue
+### Step 9 — Codecs
 
-Confirming the quality queues every selected video and opens the queue. The panel header reads `Queue · 4 jobs · 2 running (max 3)`: jobs run in parallel up to that limit.
+Pick the video codec (`Any codec`, H.264, H.265, VP9, AV1) and then the audio codec (`Any codec`, AAC, Opus, MP3, Vorbis). Only the codecs the chosen container can actually hold are listed. If no stream matches a filter, the next fallback is used instead of failing the download.
+
+### Step 10 — Estimated size
+
+Every selected video is measured with `yt-dlp --simulate`, so the screen shows one line per video with its approximate size and a running total while the rest are still being measured. `Enter` queues the batch from here — this is the last chance to go back and change the format.
+
+### Step 11 — Queue
+
+Confirming on the size step queues every selected video and opens the queue. The panel header reads `Queue · 4 jobs · 2 running (max 3)`: jobs run in parallel up to that limit.
 
 | Key | Action |
 | --- | --- |
@@ -204,12 +214,76 @@ The same actions are on the footer buttons (`open folder`, `re-download`, `retry
 
 History is stored in `~/.local/share/ytdl-tui/history.json` (`%APPDATA%\YTDL-TUI` on Windows, `$XDG_DATA_HOME` when set) and keeps the most recent 500 records. Deleting that file only clears the list.
 
+### Preferences, profiles and shortcuts
+
+Press `p` to open the preferences screen. Everything on it is saved to `prefs.json` beside the history file, so it survives restarts.
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move between settings |
+| `←` / `→` | Change the highlighted setting |
+| `Enter` | Open the row (folder picker, shortcuts, save profile) or apply the highlighted profile |
+| `Delete` | Remove the highlighted profile |
+| `Esc` | Close |
+
+What it holds:
+
+- **Download folder** — the folder every run starts in. `Enter` opens the folder picker; `Esc` there cancels without changing it.
+- **Format, resolution, video codec, audio codec, extras** — the defaults the wizard starts with, so a frequent setup is not rebuilt each time.
+- **Theme** — `Crimson`, `Ocean`, `Forest`, `Amber` or `Mono`. Panels, chips, hints and highlights all change colour.
+- **Keyboard shortcuts** — opens the key editor (below).
+- **Save as profile** — stores the current format, layout and extras under a name you type.
+
+A profile keeps the container, quality, both codecs, extras, folder layout and filename prefix. Applying one sets all of those picks and makes them the preferred setup; saving under an existing name replaces that profile.
+
+### Keyboard shortcuts
+
+`p` → **Keyboard shortcuts** lists the five panels that open from any screen: History, Cookies picker, Preferences, Download statistics and Watch list.
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move |
+| `Enter` | Start rebinding, then press the new key |
+| `Delete` | Put the highlighted action back on its default key |
+| `Esc` | Cancel a rebind, or go back |
+
+A key only opens its panel where nothing is being typed, so letters still belong to text fields. A key that another panel already uses is refused, with a note naming that panel.
+
+### Watch list
+
+Press `m` to see the channels and playlists you follow and the uploads found since the last check.
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move through the list |
+| `Enter` | Check the highlighted feed, or tick the highlighted upload |
+| `Space` | Tick or untick an upload |
+| `Tab` | Switch between the feeds and the uploads of the highlighted feed |
+| `a` | Add a feed: type or paste a link, then `Enter` saves it |
+| `d` | Download the ticked uploads |
+| `x` / `Delete` | Stop watching a feed, or forget a listed upload |
+| `Esc` | Close |
+
+A check asks `yt-dlp` for the newest 20 entries of the feed, records their ids in `feeds.json` and reports only the ones it has not seen before. An upload stays listed until it is downloaded or forgotten, so a check that runs while you are away never hides a video.
+
+Checking only lists; nothing downloads until you press `d`. Uploads that are already in the history with their file on disk, or already in the queue, are marked `already downloaded` and skipped when the batch is queued. Downloads use the format, folder layout, prefix and extras currently chosen in the wizard.
+
+### Download statistics
+
+Press `s` for the statistics panel.
+
+- **This session** — finished, failed and canceled downloads, how many are running, the combined speed, the bytes transferred out of the total, and the time left for the slowest job.
+- **Lifetime** — successful and failed totals plus the bytes written, kept in `stats.json` and dated from the first recorded download.
+- **Running now** — one line per job with its percentage, speed, transferred size, total size and remaining time.
+
+Speed, transferred size and the estimate come from `yt-dlp`'s own progress line, so they are as precise as the download reports.
+
 ### Output naming
 
 Files are written as:
 
 ```
-<destination>/<optional subfolder>/<optional prefix><video title>.<mp4|mp3>
+<destination>/<optional subfolder>/<optional prefix><video title>.<mp4|mkv|webm|mp3|m4a|flac|opus>
 ```
 
 ---

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crate::stats::Progress;
 use crate::{log_line, read_stderr, read_stdout, yt_dlp_extras, yt_dlp_notes};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +67,8 @@ pub struct Job {
     pub error: String,
     pub output: Option<PathBuf>,
     pub log: Arc<Mutex<Vec<String>>>,
+    /// Decoded progress of the attempt in flight.
+    pub progress: Arc<Mutex<Progress>>,
     child: Option<Child>,
 }
 
@@ -136,6 +139,7 @@ pub fn enqueue(queue: &Queue, specs: Vec<JobSpec>) -> usize {
             error: String::new(),
             output: None,
             log: Arc::new(Mutex::new(Vec::new())),
+            progress: Arc::new(Mutex::new(Progress::default())),
             child: None,
         });
     }
@@ -187,6 +191,9 @@ pub fn retry(queue: &Queue, index: usize) {
             job.output = None;
             if let Ok(mut log) = job.log.lock() {
                 log.clear();
+            }
+            if let Ok(mut progress) = job.progress.lock() {
+                *progress = Progress::default();
             }
         }
     });
@@ -292,7 +299,7 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
         None => return,
     };
 
-    let (spec, log) = {
+    let (spec, log, progress) = {
         let state = match queue.lock() {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
@@ -315,6 +322,7 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
                 cookies: job.spec.cookies,
             },
             Arc::clone(&job.log),
+            Arc::clone(&job.progress),
         )
     };
 
@@ -440,8 +448,12 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
         let stderr = child.stderr.take();
         let stdout_logs = Arc::clone(&log);
         let stderr_logs = Arc::clone(&log);
-        let stdout_handle = stdout.map(|out| thread::spawn(move || read_stdout(out, &stdout_logs)));
-        let stderr_handle = stderr.map(|err| thread::spawn(move || read_stderr(err, &stderr_logs)));
+        let stdout_progress = Arc::clone(&progress);
+        let stderr_progress = Arc::clone(&progress);
+        let stdout_handle =
+            stdout.map(|out| thread::spawn(move || read_stdout(out, &stdout_logs, &stdout_progress)));
+        let stderr_handle =
+            stderr.map(|err| thread::spawn(move || read_stderr(err, &stderr_logs, &stderr_progress)));
 
         // Hand the process over so pause and cancel can kill it.
         with_job(queue, id, |job| job.child = Some(child));

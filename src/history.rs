@@ -98,7 +98,8 @@ pub fn new_entry(
 
 /// `~/.local/share/ytdl-tui/history.json` on Linux, the roaming profile on
 /// Windows, the XDG variable when it is set.
-fn data_dir() -> PathBuf {
+/// The other modules keep their own JSON files in the same folder.
+pub(crate) fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(dir).join("ytdl-tui");
     }
