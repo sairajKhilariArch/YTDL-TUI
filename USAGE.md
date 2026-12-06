@@ -377,6 +377,10 @@ This comes from YouTube, not from a broken install: the IP address is rate limit
 
 Install [Deno](https://deno.com) (or Node/Bun) so the app can pass it to `yt-dlp`; without one, some formats are missing.
 
+### It exits at once saying it "needs a real terminal"
+
+The interface needs a console it can draw on and read keys from. A pipe, a redirect (`YTDL-TUI > log.txt`) or a wrapper that captures output makes it exit with that message and status 1 instead of waiting for input that can never arrive. Run it directly in Windows Terminal, PowerShell, cmd or any other console.
+
 ### "FFmpeg is not installed" while downloading
 
 The job stops at once and names the problem rather than retrying: separate video and audio streams cannot be merged without FFmpeg. Install it (see [Before you start](#before-you-start)), open a new terminal so the new `PATH` is used, then press `r` on the job. What was already downloaded is kept, and `--continue` resumes it.

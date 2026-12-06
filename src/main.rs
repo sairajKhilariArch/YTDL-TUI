@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -712,6 +712,19 @@ impl App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The interface paints the alternate screen and reads its keys from the
+    // terminal, so with a pipe or a redirected handle it would draw nowhere and
+    // then wait for input that never arrives. Say what is wrong and stop.
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprintln!(
+            "YTDL-TUI needs a real terminal: it draws a full-screen interface and reads its keys from one."
+        );
+        eprintln!(
+            "Run it directly in Windows Terminal, PowerShell, cmd or another console - not through a pipe or a redirect."
+        );
+        std::process::exit(1);
+    }
+
     let ytdlp_path = ensure_ytdlp_exists();
     println!("Using yt-dlp: {}", ytdlp_path.display());
     let _ = YTDLP_PATH.set(ytdlp_path);
