@@ -537,6 +537,22 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
         }
 
         last_error = error.unwrap_or_else(|| "no file was produced".to_string());
+
+        // Merging, MP3 conversion and thumbnails all need FFmpeg, so
+        // repeating the same command cannot succeed. Say what is missing
+        // instead of spending three more attempts on it.
+        if last_error.contains("ffmpeg not found") {
+            let reason = "FFmpeg is not installed: merging video and audio, MP3 conversion and thumbnails need it. Install FFmpeg, then press r to retry.";
+            log_line(&log, format!("Failed: {}", reason));
+            log_line(&log, format!("  yt-dlp said: {}", last_error));
+            log_line(
+                &log,
+                "Hint: on Windows run `winget install Gyan.FFmpeg`, then reopen the terminal."
+                    .to_string(),
+            );
+            finish(queue, id, JobState::Failed, reason.to_string(), None);
+            return;
+        }
     }
 
     log_line(&log, format!("Failed: {}", last_error));

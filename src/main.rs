@@ -52,6 +52,47 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
     })
 }
 
+/// FFmpeg merges video with audio, converts to MP3 and embeds thumbnails,
+/// subtitles and chapters. It is looked for next to the app first (a `bin`
+/// subfolder included), then on PATH; a copy the app ships needs
+/// `--ffmpeg-location` because yt-dlp only searches PATH by itself.
+fn ffmpeg_location() -> Option<PathBuf> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let name = if cfg!(target_os = "windows") {
+                "ffmpeg.exe"
+            } else {
+                "ffmpeg"
+            };
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for candidate in [dir.join(name), dir.join("bin").join(name)] {
+                        if candidate.is_file() && provides_ffmpeg(&candidate) {
+                            return Some(candidate);
+                        }
+                    }
+                }
+            }
+            if provides_ffmpeg(Path::new(name)) {
+                return Some(PathBuf::from(name));
+            }
+            None
+        })
+        .clone()
+}
+
+/// Whether this ffmpeg build actually starts.
+fn provides_ffmpeg(path: &Path) -> bool {
+    Command::new(path)
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 /// YouTube needs a JavaScript runtime to solve its player challenges; without
 /// one yt-dlp warns about missing formats. Deno is preferred, node and bun
 /// also work.
@@ -118,6 +159,12 @@ fn js_runtime_args() -> &'static Vec<String> {
 /// the same way. `choice` indexes `COOKIE_BROWSERS`.
 fn yt_dlp_extras(choice: usize) -> Vec<String> {
     let mut args = js_runtime_args().clone();
+    if let Some(path) = ffmpeg_location() {
+        if path.is_absolute() {
+            args.push("--ffmpeg-location".to_string());
+            args.push(path.display().to_string());
+        }
+    }
     if let Some(browser) = COOKIE_BROWSERS.get(choice).copied().flatten() {
         args.push("--cookies-from-browser".to_string());
         args.push(browser.to_string());
@@ -146,6 +193,10 @@ fn yt_dlp_notes(choice: usize) -> Vec<String> {
         (None, _) => {
             "JS runtime: none found - install deno (YouTube then offers fewer formats)".to_string()
         }
+    });
+    notes.push(match ffmpeg_location() {
+        Some(path) => format!("FFmpeg: {}", path.display()),
+        None => "FFmpeg: not found - merging, MP3 and thumbnails need it (winget install Gyan.FFmpeg)".to_string(),
     });
     if let Some(browser) = COOKIE_BROWSERS.get(choice).copied().flatten() {
         notes.push(format!("Cookies: browser {}", browser));

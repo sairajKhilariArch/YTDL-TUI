@@ -91,7 +91,7 @@ FFmpeg on your `PATH` is the only thing you install yourself. The app keeps its 
 
 | Need | Why |
 | --- | --- |
-| **FFmpeg** on `PATH` | merging video and audio, MP3 conversion, subtitles, chapters |
+| **FFmpeg** on `PATH`, or next to the app | merging video and audio, MP3 conversion, subtitles, chapters |
 | `yt-dlp` | handled by the app; a copy on `PATH` is only the fallback |
 | A JavaScript runtime (`deno`, `node` or `bun`) | YouTube's player challenges; without one some formats are unavailable |
 | Python 3 | only needed for the `yt-dlp` zipapp the app downloads on Linux and macOS |

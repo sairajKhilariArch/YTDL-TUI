@@ -29,9 +29,9 @@ Everything from prerequisites to a finished download, plus fixes for the usual f
 | Ubuntu / Debian | `sudo apt update && sudo apt install -y ffmpeg` |
 | Fedora | `sudo dnf install -y ffmpeg` |
 | macOS | `brew install ffmpeg` |
-| Windows | download from <https://ffmpeg.org/download.html>, extract it, add its `bin` folder to `PATH` |
+| Windows | `winget install Gyan.FFmpeg`, or download from <https://ffmpeg.org/download.html> and add its `bin` folder to `PATH` |
 
-Check it with `ffmpeg -version`.
+Check it with `ffmpeg -version`. A copy placed next to the app (`ffmpeg.exe`, or `bin\ffmpeg.exe`) is used too. Whichever one is found is printed at startup as `FFmpeg: …`; a line saying `FFmpeg: not found` means merging, MP3 conversion and thumbnails will fail.
 
 ### yt-dlp (managed for you)
 
@@ -376,6 +376,10 @@ This comes from YouTube, not from a broken install: the IP address is rate limit
 ### "No supported JavaScript runtime could be found"
 
 Install [Deno](https://deno.com) (or Node/Bun) so the app can pass it to `yt-dlp`; without one, some formats are missing.
+
+### "FFmpeg is not installed" while downloading
+
+The job stops at once and names the problem rather than retrying: separate video and audio streams cannot be merged without FFmpeg. Install it (see [Before you start](#before-you-start)), open a new terminal so the new `PATH` is used, then press `r` on the job. What was already downloaded is kept, and `--continue` resumes it.
 
 ### MP3 conversion, subtitles or chapters fail
 
