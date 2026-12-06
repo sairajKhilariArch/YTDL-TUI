@@ -156,10 +156,20 @@ fn with_job(queue: &Queue, id: usize, change: impl FnOnce(&mut Job)) {
     }
 }
 
+/// Applies a change to the job on a given row. The screens address jobs by
+/// row and the workers by id, so the two lookups must never be swapped.
+fn with_index(queue: &Queue, index: usize, change: impl FnOnce(&mut Job)) {
+    if let Ok(mut state) = queue.lock() {
+        if let Some(job) = state.jobs.get_mut(index) {
+            change(job);
+        }
+    }
+}
+
 /// Pauses a queued or running job. A running one is killed and keeps its
 /// partial file, so resuming continues from there.
 pub fn pause(queue: &Queue, index: usize) {
-    with_job(queue, index, |job| {
+    with_index(queue, index, |job| {
         if matches!(job.state, JobState::Queued | JobState::Running) {
             job.state = JobState::Paused;
         }
@@ -167,7 +177,7 @@ pub fn pause(queue: &Queue, index: usize) {
 }
 
 pub fn resume(queue: &Queue, index: usize) {
-    with_job(queue, index, |job| {
+    with_index(queue, index, |job| {
         if job.state == JobState::Paused {
             job.state = JobState::Queued;
         }
@@ -175,16 +185,16 @@ pub fn resume(queue: &Queue, index: usize) {
 }
 
 pub fn cancel(queue: &Queue, index: usize) {
-    with_job(queue, index, |job| {
+    with_index(queue, index, |job| {
         if !job.state.is_terminal() {
             job.state = JobState::Canceled;
         }
     });
 }
 
-/// Puts a failed, canceled or finished job back at the end of the queue.
+/// Queues a failed, canceled or finished job again, where it sits.
 pub fn retry(queue: &Queue, index: usize) {
-    with_job(queue, index, |job| {
+    with_index(queue, index, |job| {
         if job.state.is_terminal() {
             job.state = JobState::Queued;
             job.error.clear();
@@ -199,31 +209,34 @@ pub fn retry(queue: &Queue, index: usize) {
     });
 }
 
-/// Swaps a queued job with its neighbour; running jobs stay where they are.
-pub fn move_job(queue: &Queue, index: usize, up: bool) {
+/// Swaps a job with its neighbour; running jobs stay where they are. Says
+/// whether the rows changed, so the caller only follows a move that happened.
+pub fn move_job(queue: &Queue, index: usize, up: bool) -> bool {
     if let Ok(mut state) = queue.lock() {
         let len = state.jobs.len();
         if index >= len {
-            return;
+            return false;
         }
         let other = if up {
             if index == 0 {
-                return;
+                return false;
             }
             index - 1
         } else {
             if index + 1 >= len {
-                return;
+                return false;
             }
             index + 1
         };
         if state.jobs[index].state == JobState::Running
             || state.jobs[other].state == JobState::Running
         {
-            return;
+            return false;
         }
         state.jobs.swap(index, other);
+        return true;
     }
+    false
 }
 
 pub fn set_max_concurrent(queue: &Queue, max: usize) {
@@ -534,4 +547,64 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
         );
     }
     finish(queue, id, JobState::Failed, last_error, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(title: &str) -> JobSpec {
+        JobSpec {
+            title: title.to_string(),
+            url: "https://example.com/watch?v=1".to_string(),
+            dir: PathBuf::from("."),
+            template: "%(title)s.%(ext)s".to_string(),
+            format: "bestvideo+bestaudio".to_string(),
+            container: "mp4".to_string(),
+            audio_format: String::new(),
+            bitrate: "0".to_string(),
+            extras: 0,
+            cookies: 0,
+        }
+    }
+
+    fn titles(queue: &Queue) -> Vec<String> {
+        queue
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .map(|job| job.spec.title.clone())
+            .collect()
+    }
+
+    fn state_on(queue: &Queue, index: usize) -> JobState {
+        queue.lock().unwrap().jobs[index].state
+    }
+
+    #[test]
+    fn controls_reach_the_highlighted_row_after_a_reorder() {
+        let queue = new_queue(1);
+        enqueue(&queue, vec![spec("first"), spec("second")]);
+        assert!(move_job(&queue, 0, false));
+        assert_eq!(titles(&queue), vec!["second", "first"]);
+
+        pause(&queue, 1);
+        assert_eq!(state_on(&queue, 1), JobState::Paused);
+        assert_eq!(state_on(&queue, 0), JobState::Queued);
+
+        cancel(&queue, 1);
+        assert_eq!(state_on(&queue, 1), JobState::Canceled);
+        retry(&queue, 1);
+        assert_eq!(state_on(&queue, 1), JobState::Queued);
+    }
+
+    #[test]
+    fn a_move_that_cannot_happen_says_so() {
+        let queue = new_queue(1);
+        enqueue(&queue, vec![spec("only")]);
+        assert!(!move_job(&queue, 0, true));
+        assert!(!move_job(&queue, 0, false));
+        assert!(!move_job(&queue, 5, true));
+    }
 }

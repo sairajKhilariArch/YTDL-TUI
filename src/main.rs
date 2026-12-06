@@ -497,14 +497,15 @@ struct App {
     monitor_input: String,
     monitor_note: String,
     monitor_checking: Arc<AtomicBool>,
-    monitor_result: Arc<Mutex<Option<(usize, Result<Vec<watch::Item>, String>)>>>,
+    monitor_result: Arc<Mutex<Option<(usize, String, Result<Vec<watch::Item>, String>)>>>,
     lifetime: stats::Lifetime,
 }
 
 impl App {
     fn new() -> Self {
         let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let queue = queue::new_queue(2);
+        let prefs = prefs::load();
+        let queue = queue::new_queue(prefs.workers);
         queue::start_supervisor(
             Arc::clone(&queue),
             YTDLP_PATH
@@ -574,7 +575,7 @@ impl App {
             should_quit: false,
             cookie_choice: 0,
             cookies_return: AppState::SelectDirectory,
-            prefs: prefs::load(),
+            prefs,
             prefs_selected: 0,
             prefs_note: String::new(),
             profile_name_input: String::new(),
@@ -857,8 +858,9 @@ fn run_app<B: ratatui::backend::Backend>(
                             'x' | 'X' => queue::cancel(&app.queue, app.queue_selected),
                             'r' | 'R' => queue::retry(&app.queue, app.queue_selected),
                             'k' => {
-                                queue::move_job(&app.queue, app.queue_selected, true);
-                                app.queue_selected = app.queue_selected.saturating_sub(1);
+                                if queue::move_job(&app.queue, app.queue_selected, true) {
+                                    app.queue_selected = app.queue_selected.saturating_sub(1);
+                                }
                             }
                             'j' => {
                                 let last = app
@@ -866,8 +868,9 @@ fn run_app<B: ratatui::backend::Backend>(
                                     .lock()
                                     .map(|state| state.jobs.len().saturating_sub(1))
                                     .unwrap_or(0);
-                                queue::move_job(&app.queue, app.queue_selected, false);
-                                app.queue_selected = (app.queue_selected + 1).min(last);
+                                if queue::move_job(&app.queue, app.queue_selected, false) {
+                                    app.queue_selected = (app.queue_selected + 1).min(last);
+                                }
                             }
                             '+' | '=' => adjust_max(app, true),
                             '-' | '_' => adjust_max(app, false),
@@ -1047,18 +1050,29 @@ fn toggle_pause(app: &mut App) {
     }
 }
 
+/// Changes how many downloads may run at once, and keeps the choice for the
+/// next run.
 fn adjust_max(app: &mut App, more: bool) {
     let current = app
         .queue
         .lock()
         .map(|queue| queue.max_concurrent)
-        .unwrap_or(2);
+        .unwrap_or(app.prefs.workers.max(1));
     let next = if more {
         current + 1
     } else {
         current.saturating_sub(1)
     };
     queue::set_max_concurrent(&app.queue, next);
+    let clamped = app
+        .queue
+        .lock()
+        .map(|queue| queue.max_concurrent)
+        .unwrap_or(next);
+    if clamped != app.prefs.workers {
+        app.prefs.workers = clamped;
+        prefs::save(&app.prefs);
+    }
 }
 
 /// What the history list is limited to: everything, downloads that produced a
@@ -1670,8 +1684,9 @@ fn run_action(app: &mut App, action: Action) {
         Action::Cancel => queue::cancel(&app.queue, app.queue_selected),
         Action::Retry => queue::retry(&app.queue, app.queue_selected),
         Action::MoveUp => {
-            queue::move_job(&app.queue, app.queue_selected, true);
-            app.queue_selected = app.queue_selected.saturating_sub(1);
+            if queue::move_job(&app.queue, app.queue_selected, true) {
+                app.queue_selected = app.queue_selected.saturating_sub(1);
+            }
         }
         Action::MoveDown => {
             let last = app
@@ -1679,8 +1694,9 @@ fn run_action(app: &mut App, action: Action) {
                 .lock()
                 .map(|state| state.jobs.len().saturating_sub(1))
                 .unwrap_or(0);
-            queue::move_job(&app.queue, app.queue_selected, false);
-            app.queue_selected = (app.queue_selected + 1).min(last);
+            if queue::move_job(&app.queue, app.queue_selected, false) {
+                app.queue_selected = (app.queue_selected + 1).min(last);
+            }
         }
         Action::MoreWorkers => adjust_max(app, true),
         Action::FewerWorkers => adjust_max(app, false),
@@ -2008,7 +2024,7 @@ fn read_stderr(
             log_line(logs, format!("ERR: {}", line));
             last_error = Some(line.to_string());
         } else if line.contains("WARNING:") {
-            log_line(logs, format!("warn_colour(): {}", line));
+            log_line(logs, format!("WARN: {}", line));
         } else if is_progress_line(line) {
             stats::record(progress, line);
             log_progress(logs, line.to_string());
@@ -3173,7 +3189,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
                             .map(|line| {
                                 let style = if line.starts_with("ERR:") {
                                     Style::default().fg(accent())
-                                } else if line.starts_with("warn_colour():") {
+                                } else if line.starts_with("WARN:") {
                                     Style::default().fg(warn_colour())
                                 } else if line.starts_with("[download]") {
                                     Style::default().fg(muted())
@@ -4064,11 +4080,12 @@ fn check_feed(app: &mut App, index: usize) {
     let cookies = app.cookie_choice;
     let result = Arc::clone(&app.monitor_result);
     let checking = Arc::clone(&app.monitor_checking);
+    let link = url.clone();
 
     thread::spawn(move || {
         let listed = watch::list_items(&url, &ytdlp, cookies);
         if let Ok(mut slot) = result.lock() {
-            *slot = Some((index, listed));
+            *slot = Some((index, link, listed));
         }
         checking.store(false, Ordering::Relaxed);
     });
@@ -4081,7 +4098,13 @@ fn poll_monitor(app: &mut App) {
         .lock()
         .ok()
         .and_then(|mut slot| slot.take());
-    let Some((index, listed)) = finished else {
+    let Some((_index, link, listed)) = finished else {
+        return;
+    };
+
+    // Matched by link: a check still in flight when the watch list changed
+    // must not report its uploads under a different feed.
+    let Some(index) = app.feeds.iter().position(|feed| feed.url == link) else {
         return;
     };
 

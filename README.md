@@ -1,70 +1,151 @@
 # YTDL-TUI
 
-A terminal user interface (TUI) for downloading YouTube videos and playlists, built in Rust. Shared under a source-available, non-modifiable license for educational use.
+A terminal app for downloading YouTube videos, playlists and channels, built in Rust with [Ratatui](https://ratatui.rs). Paste a link, choose a format and a quality, and let the queue run — history, favourite channels, themes and live statistics live in the same window.
 
-## Features
+**v14.3.7** · [Setup and usage guide](USAGE.md) · [Releases](https://github.com/sairajKhilariArch/YTDL-TUI/releases)
 
-- Interactive TUI built with Ratatui and Crossterm
-- Paste a **single video URL**, a **playlist URL**, several URLs at once (comma separated), or a plain search term
-- Batch select individual videos or download entire playlists (`Space` toggle, `A` all, `N` none)
-- **Download queue**: several videos can be queued at once, up to six download in parallel, and any job can be paused, resumed, canceled, retried or moved up and down the queue
-- **History** (`h`): every finished job is recorded in `~/.local/share/ytdl-tui/history.json`, with a search filter, a downloaded/failed filter, re-download (one entry or every failed one at once), opening the download folder, and removing a record without deleting the file
-- Customizable folder structures (by playlist/channel, uploader, upload year, or a custom name)
-- Filename prefix options (batch track numbers, upload dates)
-- Subtitle and chapter embedding options
-- Seven output formats: **MP4, MKV and WebM** video plus **MP3, M4A, FLAC and Opus** audio, with resolution, video codec and audio codec choices, and an estimated file size before anything is downloaded
-- **Preferences** (`p`): default download folder, preferred format, quality, codecs and extras, five colour themes, remappable keyboard shortcuts and named download profiles
-- **Watch list** (`m`): favourite channels and playlists checked for new uploads; the new videos are downloaded only when you ask, and files already on disk are skipped instead of fetched twice
-- **Download statistics** (`s`): live speed, transferred and total size, time left, and both session and lifetime success/failure totals
-- Themed, keyboard-first interface: a step bar, scrollable lists with item counters, option screens that explain each choice, and both a per-file and a batch progress bar with a live session log
-- **Mouse control**: click a row to highlight it and click it again to open or confirm, click the buttons at the bottom right, click the `s stats`, `p prefs` and `m watch` chips in the top bar, scroll lists and the log with the wheel, hover to see what is clickable, and right-click to go back
-- **Locates `yt-dlp` automatically** — next to the app, in the working folder, or on `PATH` — and downloads it on first run when it is missing
-- Clear error messages when a link cannot be read or a download fails, instead of an empty screen
-- Automatic retries: when YouTube rejects a download (the `HTTP Error 403` it now returns for the default client), the item is retried through other player clients and finally as a bare download, so one rejected request does not end the batch
+---
 
-## Requirements
-
-- **FFmpeg** on your `PATH` (required for merging video/audio, thumbnail embedding, MP3 conversion, subtitles and chapters)
-- **yt-dlp** — handled for you: the app keeps its own copy next to the executable and refreshes it once a day, because YouTube rejects downloads from outdated builds (`HTTP 403`). A copy on your `PATH` is only used when the app cannot fetch one.
-- Python 3 is only needed if you use the script build of `yt-dlp` that the app downloads on Linux/macOS.
-- **A JavaScript runtime** for YouTube's player challenges: `deno`, `node` or `bun` on your `PATH`, detected and passed to `yt-dlp` automatically. Without one, some formats are unavailable.
-- Optional: when YouTube answers with *Sign in to confirm you're not a bot* or `HTTP Error 429`, press `c` in the app (or click the `cookies: …` chip) and pick the browser you are signed in to YouTube with; `YTDL_COOKIES_FROM_BROWSER=firefox` / `YTDL_COOKIES=/path/cookies.txt` do the same without the UI.
-
-Detailed setup, step-by-step usage and troubleshooting: **[How to Use & Prerequisites](USAGE.md)**.
-
-## Build and run
+## Quick start
 
 ```bash
 cargo build --release
-./target/release/YTDL-TUI
+./target/release/YTDL-TUI       # YTDL-TUI.exe on Windows
 ```
 
-## Automated releases
+FFmpeg on your `PATH` is the only thing you install yourself. The app keeps its own copy of `yt-dlp` next to the executable and refreshes it once a day.
 
-Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+## What it does
 
-1. takes the version from `Cargo.toml` (bumping the patch number when that version is already tagged),
-2. builds the Linux and Windows binaries and their SHA-256 checksums,
-3. publishes a GitHub release `vX.Y.Z` with those assets and generated release notes,
-4. writes the new version into `index.html` and deploys the page.
+| Screen | What you get | Open with |
+| --- | --- | --- |
+| **Wizard** | eleven steps from destination folder to queued download | starts with the app |
+| **Queue** | several downloads at once; each job can be paused, resumed, cancelled, retried and moved | after confirming, or `Tab` to it |
+| **History** | everything downloaded before, searchable, filterable and re-downloadable | `h` |
+| **Preferences** | your defaults, named profiles, theme and key bindings | `p` |
+| **Watch list** | favourite channels and playlists checked for new uploads | `m` |
+| **Statistics** | speed, sizes, time left, session and lifetime totals | `s` |
 
-Commits made by the workflow carry `[skip ci]`, so they never trigger another release.
+## Features
 
-One-time setup: enable **Settings → Pages → Source: GitHub Actions** in the repository so the page deployment can run. Until it is enabled the workflow still publishes the release and commits the updated page, and skips the deployment with a notice.
+### Getting videos
 
-## Quick troubleshooting
+- One video, a playlist, a channel, several comma-separated links, or a plain search term.
+- Everything fetched starts selected; `Space` toggles an item, `A` selects all, `N` selects none.
+- Items are always downloaded one by one (`--no-playlist`), so a batch is exactly what you confirmed.
+
+### Format and filenames
+
+- Video containers **MP4, MKV, WebM**; audio **MP3, M4A, FLAC, OPUS**.
+- Quality up to the best available, or capped at 2160p, 1440p, 1080p, 720p, 480p or 360p. Audio at the best rate, 320, 256, 192 or 128 kbps.
+- Codecs are limited to what the container can hold: MP4 takes H.264, H.265 or AV1 with AAC or MP3 audio, WebM takes VP9 or AV1 with Opus or Vorbis, and MKV takes anything. Audio-only containers skip the codec steps and go straight to the bitrate.
+- **Estimated size** for every selected video before anything is queued, measured with `yt-dlp --simulate`.
+- Subfolder layouts (playlist/channel, uploader, upload year, custom name) and filename prefixes (none, `01 - `, `20240815_`).
+- Optional embedded auto-generated English subtitles and chapters.
+
+### Queue
+
+- Queue as many videos as you like; **1–6 run at once**, set with `+` / `-` and remembered for the next run.
+- `Enter` pauses or resumes a job, `x` cancels it, `r` retries a finished one, `k` / `j` move it up or down the queue.
+- A paused or cancelled job keeps its partial `.part` file, so resuming continues from where it stopped.
+- Every row shows its latest progress line; the panel below shows the highlighted job's own log.
+
+### History (`h`)
+
+- Every finished job is recorded with the file it wrote or the error it hit.
+- Type to search titles, paths and folders; `Tab` cycles all / downloaded / failed.
+- `Enter` opens the download folder, `Ctrl+R` queues the entry again with its original settings, `Ctrl+T` re-queues every failed entry, `Delete` forgets the record without touching the file.
+
+### Watch list (`m`)
+
+- Save favourite channels and playlists; `Enter` checks the newest 20 entries for uploads you have not seen yet.
+- New uploads stay listed until downloaded or forgotten: `Space` ticks, `d` queues the ticked ones, `a` adds a link, `x` forgets one.
+- Nothing downloads by itself, and anything already on disk or already in the queue is skipped.
+
+### Statistics (`s`)
+
+- **Session**: finished, failed and cancelled counts, jobs running, combined speed, transferred and total size, time left for the slowest job.
+- **Lifetime**: successful and failed totals and bytes written, kept across runs.
+- One line per running job with its percentage, speed, sizes and ETA, parsed from `yt-dlp`'s own progress output.
+
+### Preferences and appearance (`p`)
+
+- Default download folder, preferred format, resolution or bitrate, codecs and extras — the wizard starts with them.
+- Five themes: **Crimson, Ocean, Forest, Amber, Mono**.
+- Named **profiles** bundling format, quality, codecs, extras, folder layout and filename prefix.
+- **Remappable keys** for the five panels (`h`, `c`, `p`, `s`, `m` by default).
+
+### Reliability
+
+- `yt-dlp` is managed for you: fetched next to the executable, refreshed daily, with a `PATH` copy only as a fallback.
+- On YouTube's `HTTP 403`, an item is retried through other player clients and finally as a bare download, so one rejected request does not end the batch.
+- A cookies picker (`c`) handles *Sign in to confirm you're not a bot* and `429` errors.
+- Failures are explained in the app — the actual `yt-dlp` message, never a blank screen.
+
+### Interface
+
+- Step bar, one-line explanations on every option screen, item counters, a per-file and a batch progress bar, and a live log.
+- Mouse support: click a row to highlight it and again to open it, click the footer buttons or the `s stats` / `p prefs` / `m watch` chips in the top bar, scroll lists, right-click to go back.
+
+## Requirements
+
+| Need | Why |
+| --- | --- |
+| **FFmpeg** on `PATH` | merging video and audio, MP3 conversion, subtitles, chapters |
+| `yt-dlp` | handled by the app; a copy on `PATH` is only the fallback |
+| A JavaScript runtime (`deno`, `node` or `bun`) | YouTube's player challenges; without one some formats are unavailable |
+| Python 3 | only needed for the `yt-dlp` zipapp the app downloads on Linux and macOS |
+| Cookies (optional) | private, age-restricted or rate-limited videos: press `c` and pick your browser |
+
+Step-by-step setup and fixes: **[USAGE.md](USAGE.md)**.
+
+## Keys at a glance
+
+| Key | Opens |
+| --- | --- |
+| `h` | download history |
+| `c` | cookies picker |
+| `p` | preferences |
+| `s` | statistics |
+| `m` | watch list |
+
+These five can be rebound in preferences; `Enter`, `Esc`, `Space` and the wizard keys stay fixed. Every screen lists its own keys in the footer, and [USAGE.md](USAGE.md) has the full tables.
+
+## Where your data lives
+
+| Path | Contents |
+| --- | --- |
+| `~/.local/share/ytdl-tui/history.json` | finished jobs, capped at the 500 most recent |
+| `~/.local/share/ytdl-tui/prefs.json` | defaults, theme, key bindings, profiles, parallel limit |
+| `~/.local/share/ytdl-tui/feeds.json` | watch list and the uploads already seen |
+| `~/.local/share/ytdl-tui/stats.json` | lifetime download counters |
+
+On Windows that is `%APPDATA%\YTDL-TUI`; `$XDG_DATA_HOME` is honoured when set. The queue itself lives in memory for the session.
+
+## Build, test and release
+
+```bash
+cargo build --release     # binary in target/release
+cargo test                # unit tests
+```
+
+Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which takes the version from `Cargo.toml` (bumping the patch number if that version is already tagged), builds the Linux and Windows binaries with their SHA-256 checksums, publishes the `vX.Y.Z` GitHub release, then writes the version into `index.html` and deploys the page. Those commits carry `[skip ci]`, so they never start another release.
+
+One-time setup: enable **Settings → Pages → Source: GitHub Actions** so the page deployment can run. Until it is enabled the workflow still publishes the release and commits the page, and skips the deployment with a notice.
+
+Pre-compiled binaries for **Windows** and **Linux** are on the [Releases page](https://github.com/sairajKhilariArch/YTDL-TUI/releases).
+
+## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| Videos never appear after Enter | Read the red status line on the input screen; it shows the exact `yt-dlp` error. Usually a wrong/private link, an outdated `yt-dlp`, or a missing network connection. |
-| "Could not start yt-dlp" | The app's own copy is missing or not executable. Let it download one at startup, or install `yt-dlp` on your `PATH` and it will fall back to that. |
-| Downloads fail at merging / MP3 conversion | Install FFmpeg and make sure `ffmpeg -version` works. |
-| 403 / "Sign in to confirm you're not a bot" | YTDL-TUI already retries the item through other YouTube clients. If it still fails, update `yt-dlp` (`yt-dlp -U`) — YouTube changes often, and an outdated binary is the usual cause. |
+| No videos after `Enter` | read the red status line: it shows the `yt-dlp` error. Usually a private or wrong link, an outdated `yt-dlp`, or no network |
+| "Could not start yt-dlp" | let the app fetch its own copy at startup, or install `yt-dlp` on `PATH` as a fallback |
+| Merging or MP3 conversion fails | install FFmpeg and check that `ffmpeg -version` works |
+| `403` or a bot check | the app retries other clients; if it still fails, update `yt-dlp` and try cookies with `c` |
 
-## Releases
-
-Pre-compiled binaries for **Windows** and **Linux Ubuntu** are available on the repository's [Releases page](https://github.com/sairajKhilariArch/YTDL-TUI/releases).
+The [usage guide](USAGE.md#troubleshooting) covers each of these in detail.
 
 ## License
 
-Shared under a source-available, non-modifiable educational license. See [LICENSE](LICENSE) for details.
+Source-available, non-modifiable educational license — see [LICENSE](LICENSE).

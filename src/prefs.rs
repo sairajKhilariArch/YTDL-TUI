@@ -242,6 +242,8 @@ pub struct Prefs {
     pub acodec: usize,
     pub extras: usize,
     pub theme: usize,
+    /// How many downloads may run at once, set with the queue's `+` and `-`.
+    pub workers: usize,
     pub shortcuts: Shortcuts,
     pub profiles: Vec<Profile>,
 }
@@ -256,6 +258,7 @@ impl Default for Prefs {
             acodec: 0,
             extras: 0,
             theme: 0,
+            workers: 2,
             shortcuts: Shortcuts::default(),
             profiles: Vec::new(),
         }

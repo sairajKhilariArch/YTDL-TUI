@@ -1,50 +1,51 @@
-# YTDL-TUI Usage Guide & Prerequisites
+# YTDL-TUI — Setup and Usage Guide
 
-This guide covers everything required to run **YTDL-TUI**, from system dependencies to a full download, plus fixes for the most common failure cases.
+Everything from prerequisites to a finished download, plus fixes for the usual failures. For a one-screen overview of the features, see [README.md](README.md).
 
----
+## Contents
 
-## 1. Prerequisites
+- [Before you start](#before-you-start)
+- [Install and run](#install-and-run)
+- [The window](#the-window)
+- [The eleven steps](#the-eleven-steps)
+- [Queue](#queue)
+- [History](#history)
+- [Preferences, profiles and shortcuts](#preferences-profiles-and-shortcuts)
+- [Watch list](#watch-list)
+- [Statistics](#statistics)
+- [Mouse](#mouse)
+- [Files and settings](#files-and-settings)
+- [Troubleshooting](#troubleshooting)
+- [Notes](#notes)
 
-Before running **YTDL-TUI**, make sure you have the following system dependencies installed.
+## Before you start
 
-### 1.1 FFmpeg (required for merging & post-processing)
+### FFmpeg (required)
 
-`yt-dlp` and this application require **FFmpeg** to merge separate video/audio streams, convert to MP3, and embed chapters, subtitles and thumbnails.
+`yt-dlp` needs FFmpeg to merge separate video and audio streams, convert to MP3, and embed subtitles, chapters and thumbnails.
 
-- **Linux (Ubuntu/Debian):**
-  ```bash
-  sudo apt update && sudo apt install -y ffmpeg
-  ```
-- **Linux (Fedora):**
-  ```bash
-  sudo dnf install -y ffmpeg
-  ```
-- **macOS (Homebrew):**
-  ```bash
-  brew install ffmpeg
-  ```
-- **Windows:** download a build from <https://ffmpeg.org/download.html>, extract it, and add its `bin` folder to your `PATH`.
+| System | Install |
+| --- | --- |
+| Ubuntu / Debian | `sudo apt update && sudo apt install -y ffmpeg` |
+| Fedora | `sudo dnf install -y ffmpeg` |
+| macOS | `brew install ffmpeg` |
+| Windows | download from <https://ffmpeg.org/download.html>, extract it, add its `bin` folder to `PATH` |
 
-Verify the install:
+Check it with `ffmpeg -version`.
 
-```bash
-ffmpeg -version
-```
+### yt-dlp (managed for you)
 
-### 1.2 yt-dlp (managed for you)
+You do not have to install `yt-dlp`, and you should not have to keep it updated. On every start the app uses its own copy, `yt-dlp` (`yt-dlp.exe` on Windows), next to the `YTDL-TUI` executable:
 
-You do **not** have to install `yt-dlp`, and you should not have to keep one updated. On every start YTDL-TUI uses its own copy, `yt-dlp` (`yt-dlp.exe` on Windows) next to the `YTDL-TUI` executable:
+1. If that copy is missing, not runnable, or more than a day old, the app downloads the latest release over it, marks it executable and checks that it runs.
+2. If that download fails (offline, blocked network), the existing copy is used.
+3. Only when there is no usable copy at all does the app fall back to `yt-dlp` on your `PATH`.
 
-1. If that copy is missing, un-runnable, or more than a day old, the app downloads the latest release over it, marks it executable and verifies it runs.
-2. If the download fails (offline, blocked network), the existing copy is used.
-3. Only when the app has no usable copy at all does it fall back to `yt-dlp` on your `PATH`.
+A system-installed `yt-dlp` is never modified. The binary in use is printed at startup (`Using yt-dlp: …`) and again in the download log.
 
-The app never modifies a system-installed `yt-dlp`. The exact binary in use is printed at startup (`Using yt-dlp: …`) and again in the download log.
+Why this matters: YouTube regularly rejects downloads from outdated `yt-dlp` builds with `HTTP Error 403: Forbidden`. A distro build a few months old is the most common reason a download starts and then fails.
 
-Why it matters: YouTube regularly rejects downloads from outdated `yt-dlp` builds with `HTTP Error 403: Forbidden`. Running an apt/distro build that is a few months old is the most common reason a download starts and then fails.
-
-Manual install (optional, recommended for long-term use):
+Installing it yourself is optional:
 
 ```bash
 # Linux / macOS
@@ -55,19 +56,30 @@ sudo chmod a+rx /usr/local/bin/yt-dlp
 winget install yt-dlp
 ```
 
-Keep `yt-dlp` up to date — YouTube changes frequently and an outdated binary fails with errors such as *"Sign in to confirm you're not a bot"*:
+If you keep your own copy, update it with `yt-dlp -U`; YouTube changes often.
+
+### A JavaScript runtime
+
+Newer `yt-dlp` builds use a JavaScript runtime to solve YouTube's player challenges. Without one some formats are missing and downloads can fail. The app looks for `deno`, `node` or `bun` on `PATH` and passes the first one it finds to `yt-dlp`; startup prints `JS runtime: deno (/usr/bin/deno)`. Install [Deno](https://deno.com) if that line says none was found.
+
+### Python 3 (Linux and macOS only)
+
+The `yt-dlp` that the app downloads on Linux and macOS is a Python zipapp, so `python3` has to exist (`sudo apt install -y python3`). The Windows `yt-dlp.exe` needs nothing extra.
+
+### Cookies (optional)
+
+Private, age-restricted and rate-limited videos need the cookies of a browser you are signed in to YouTube with. Press `c` in the app and pick the browser — the choice is used for both the metadata lookup and the download, and the log shows it as `Cookies: browser chrome`.
+
+Without the UI:
 
 ```bash
-yt-dlp -U
+YTDL_COOKIES_FROM_BROWSER=chrome ./target/release/YTDL-TUI   # chrome, chromium, firefox, brave, edge
+YTDL_COOKIES=/path/to/cookies.txt ./target/release/YTDL-TUI  # an exported cookies file
 ```
 
-### 1.3 Python 3 (Linux/macOS only, conditional)
+With neither variable set, no cookies are read and your browser profile is never touched.
 
-The `yt-dlp` binary that YTDL-TUI downloads on Linux and macOS is a Python zipapp. If `python3` is missing, that binary will not run — install it (`sudo apt install -y python3`) or install `yt-dlp` through your package manager instead. On Windows the downloaded `yt-dlp.exe` needs nothing extra.
-
----
-
-## 2. Build and start
+## Install and run
 
 ```bash
 # from the project folder
@@ -75,286 +87,314 @@ cargo build --release
 ./target/release/YTDL-TUI        # YTDL-TUI.exe on Windows
 ```
 
-For development, `cargo run` works the same way. Pre-built binaries are on the [Releases page](https://github.com/sairajKhilariArch/YTDL-TUI/releases).
+`cargo run` works the same way during development. Pre-built Windows and Linux binaries are on the [Releases page](https://github.com/sairajKhilariArch/YTDL-TUI/releases).
 
----
+On first start the app downloads its `yt-dlp` copy, so allow a moment and a network connection.
 
-## 3. Step-by-step usage
+## The window
 
-The TUI has eleven steps, shown as tabs across the top. `Esc` goes back one step, `Ctrl+C` quits at any time. `c`, `p`, `s` and `m` open the cookies picker, preferences, download statistics and watch list from any screen that is not a text field (the `cookies: …` chip in the footer shows the current choice and opens it too). All four keys can be changed on the preferences screen.
+- **Top bar** — the eleven step chips on the left (the current step highlighted), and the `s stats`, `p prefs` and `m watch` chips on the right. The chips show the keys currently bound to them and are clickable.
+- **Body** — the current step or panel.
+- **Footer** — key hints for the current screen on the left; on the right the `cookies: …` chip and the clickable buttons for that screen (`back`, `fetch`, `all`, `none`, `continue`, `use folder`, `quit`, `exit`).
+- **Status lines** — a note under the list for things that just happened, and a red line when `yt-dlp` returned an error.
 
-Everything is clickable with the mouse as well:
+`Esc` goes back one step, `Ctrl+C` quits. `h`, `c`, `p`, `s` and `m` open their panels from any screen that is not a text field.
 
-| Mouse | Action |
+## The eleven steps
+
+| Step | Asks for |
 | --- | --- |
-| Click a list row | Highlight it |
-| Click the highlighted row again | Open it (folders) or confirm it (options) |
-| Click a video row | Toggle its checkbox and move the cursor there |
-| Click a button at the bottom right | `back`, `fetch`, `all`, `none`, `continue`, `use folder`, `quit`, `exit` |
-| Click a chip in the top bar | Open download statistics, preferences or the watch list (the letter shown is its current key) |
-| Scroll wheel | Move through the list, or scroll the session log while downloading |
-| Right-click | Go back one step (never while downloading) |
+| 1 Destination | where the files are saved |
+| 2 Input | a link, several links, or a search term |
+| 3 Select videos | which of the fetched items to download |
+| 4 Folder layout | subfolders inside the destination |
+| 5 Filename | an optional prefix for each file |
+| 6 Extras | subtitles and chapters |
+| 7 Container | MP4, MKV, WebM, or audio only |
+| 8 Quality | resolution for video, bitrate for audio |
+| 9 Codecs | video and audio codec (video containers only) |
+| 10 Size | estimated size before committing |
+| 11 Download | the queue, where the jobs run |
 
-Hovering over a row or button highlights it, so you can see what a click will do.
-
-### Step 1 — Destination
-
-Browse folders, then confirm where files are saved.
+### 1 — Destination
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move through subfolders |
-| `→` | Open the highlighted subfolder |
-| `←` | Go up one folder |
-| `Enter` | Use the **currently shown folder** as the destination and continue |
+| `↑` / `↓` | move through the subfolders |
+| `→` | open the highlighted folder |
+| `←` | go up one folder |
+| `Enter` | use the folder shown in the title and continue |
 
-The current folder is printed in the panel title. Enter confirms it — it does not open the highlighted subfolder (that is `→`).
+`Enter` confirms the folder you are *in*, not the highlighted subfolder.
 
-### Step 2 — Input
+### 2 — Input
 
 Type or paste one of:
 
-- a **video URL** — `https://www.youtube.com/watch?v=XXXXXXXXXXX`
-- a **playlist URL** — `https://www.youtube.com/playlist?list=XXXXXXXX`
-- a **channel URL** (the app expands it into the latest entries it can list)
-- **several URLs at once**, separated by commas
-- a plain **search term** (e.g. `lofi hip hop`) — the top 15 results are listed for selection
+- a video link — `https://www.youtube.com/watch?v=XXXXXXXXXXX`
+- a playlist link — `https://www.youtube.com/playlist?list=XXXXXXXX`
+- a channel link (the app expands it into the latest entries it can list)
+- several links at once, separated by commas
+- a plain search term such as `lofi hip hop` — the top results are listed for selection
 
-Press `Enter` to fetch the list. A red status line appears under the input box if the link cannot be read, with the reason reported by `yt-dlp`; fix the link or update `yt-dlp`, then press `Enter` again.
+`Enter` fetches the list. If the link cannot be read, a red line under the box shows the reason reported by `yt-dlp`; fix the link or update `yt-dlp` and press `Enter` again.
 
-### Step 3 — Select videos
+### 3 — Select videos
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move the cursor |
-| `Space` | Toggle the highlighted item |
-| `A` | Select all |
-| `N` | Select none |
-| `Enter` | Continue with the selected items |
-| `Esc` | Back to the input screen |
+| `↑` / `↓` | move the cursor |
+| `Space` | toggle the highlighted item |
+| `A` | select all |
+| `N` | select none |
+| `Enter` | continue with the selected items |
+| `Esc` | back to input |
 
 Every fetched item starts selected.
 
-### Step 4 — Folder structure
+### 4 — Folder layout
 
 - No subfolder (flat destination)
-- Organize by playlist title / channel name
-- Organize by uploader name
-- Organize by upload year
-- Create a custom named subfolder (you type the name on the next screen)
+- By playlist title / channel name
+- By uploader name
+- By upload year
+- A custom named subfolder — you type the name on the next screen, `Enter` continues
 
-Each item is downloaded individually, so for a single video "playlist title / channel name" falls back to the channel name.
+A single video has no playlist title, so that option falls back to the channel name.
 
-### Step 5 — File prefix
+### 5 — Filename
 
-- None (title only)
-- Batch track number (`01 - Title`) — numbered in the order of your selection
-- Upload date (`20240815_Title`)
+- Title only
+- Batch number, `01 - Title`, counted in the order you selected the videos
+- Upload date, `20240815_Title`
 
-### Step 6 — Extras
+### 6 — Extras
 
 - None
 - Embed auto-generated English subtitles
-- Embed video chapters
-- Both of the above
+- Embed chapters
+- Both
 
-### Step 7 — Format
+Extras only appear when the file is finalised, so they need FFmpeg.
 
-- `MP4`, `MKV` or `WebM` — video with audio, merged into one file
-- `MP3`, `M4A`, `FLAC` or `OPUS` — audio only
+### 7 — Container
 
-MP4 holds H.264, H.265 and AV1 with AAC or MP3 audio, WebM holds VP9 or AV1 with Opus or Vorbis, and MKV accepts every codec. Audio formats are converted at the bitrate chosen on the next step; FLAC stays lossless.
+- **MP4, MKV, WebM** — video with audio, merged into one file
+- **MP3, M4A, FLAC, OPUS** — audio only
 
-### Step 8 — Quality
+MP4 holds H.264, H.265 or AV1 with AAC or MP3 audio; WebM holds VP9 or AV1 with Opus or Vorbis; MKV accepts every codec. Audio containers are converted at the bitrate chosen on the next step, and FLAC stays lossless.
 
-For video: `Best available` up to 8K, or cap it at `2160p (4K)`, `1440p (2K)`, `1080p (Full HD)`, `720p (HD)`, `480p` or `360p`.
-For audio: `Best available` (VBR) or `320 / 256 / 192 / 128 kbps`.
+### 8 — Quality
 
-### Step 9 — Codecs
+Video: the best available, or capped at 2160p (4K), 1440p (2K), 1080p (Full HD), 720p (HD), 480p or 360p.
+Audio: the best rate, or 320, 256, 192 or 128 kbps.
 
-Pick the video codec (`Any codec`, H.264, H.265, VP9, AV1) and then the audio codec (`Any codec`, AAC, Opus, MP3, Vorbis). Only the codecs the chosen container can actually hold are listed. If no stream matches a filter, the next fallback is used instead of failing the download.
+### 9 — Codecs
 
-### Step 10 — Estimated size
+Video containers ask for a video codec (any, H.264, H.265, VP9, AV1) and then an audio codec (any, AAC, Opus, MP3, Vorbis). Only codecs the chosen container can hold are listed. If nothing matches a filter, the next fallback in the format string is used instead of failing the download. Audio-only containers skip this step.
 
-Every selected video is measured with `yt-dlp --simulate`, so the screen shows one line per video with its approximate size and a running total while the rest are still being measured. `Enter` queues the batch from here — this is the last chance to go back and change the format.
+### 10 — Size
 
-### Step 11 — Queue
+Each selected video is measured with `yt-dlp --simulate`, so one line per video appears with its approximate size and a running total while the rest are still being measured. `Enter` queues the batch from here — this is the last chance to step back and change the format.
 
-Confirming on the size step queues every selected video and opens the queue. The panel header reads `Queue · 4 jobs · 2 running (max 3)`: jobs run in parallel up to that limit.
+### 11 — Download
+
+Confirming on the size step queues every selected video and opens the queue (below).
+
+## Queue
+
+The header reads `Queue · 4 jobs · 2 running (max 3)`: jobs run in parallel up to that limit.
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move the cursor |
-| `Enter` | Pause a queued or running job, resume a paused one, retry a finished one |
-| `x` | Cancel the highlighted job |
-| `r` | Retry it, which puts it back at the end of the queue |
-| `k` / `j` | Move it up / down the queue |
-| `+` / `-` | One more / one fewer simultaneous download (1–6) |
-| `Esc` | Back to the quality step, to queue more videos |
+| `↑` / `↓` | move the cursor |
+| `Enter` | pause a queued or running job, resume a paused one, retry a finished one |
+| `x` | cancel the highlighted job |
+| `r` | retry it: it goes back into the queue where it sits |
+| `k` / `j` | move it up / down the queue |
+| `+` / `-` | one more / one fewer simultaneous download (1–6), kept for the next run |
+| `Esc` | back to the quality step, to queue more videos |
 
-Pausing or canceling stops that job's `yt-dlp` process and keeps its partial `.part` file; resuming continues from it when the server honours range requests (YouTube does). The lower panel shows the highlighted job's own log, and every job row shows its last progress line, its error, or the file it wrote.
+Pausing or cancelling stops that job's `yt-dlp` process and keeps its partial `.part` file; resuming continues from it where the server honours range requests (YouTube does). The lower panel shows the highlighted job's own log, and every row carries its last progress line, its error, or the file it wrote.
 
 The footer buttons do the same with the mouse: `pause`, `cancel`, `retry`, `up`, `down`, `-`, `+`, `back`.
 
-### History and library
+Finished jobs are written to the history as they complete, so nothing is lost when the app closes. The queue itself lives only for the session.
 
-Press `h` from any screen (or click the `history` chip) to see everything the queue has finished, newest last. Each row shows `✓` for a file that was written or `✗` for a failed job, the title, the path (or the error), and how long ago it happened.
+## History
 
-| Key | Action |
-| --- | --- |
-| Type anything | Filter by title, file path or folder |
-| `↑` / `↓` | Move the cursor |
-| `Enter` | Open the record's download folder in your file manager |
-| `Ctrl+R` | Queue that download again, with the settings it used |
-| `Tab` | Cycle the list between `all`, `downloaded` and `failed` records |
-| `Ctrl+T` | Queue every failed download in the history again |
-| `Delete` | Remove the record; the downloaded file is **not** touched |
-| `Esc` | Close |
-
-The same actions are on the footer buttons (`open folder`, `re-download`, `retry failed`, `filter`, `remove`, `close`). The panel title shows which records are being listed, for example `Search history · showing failed`. If a recorded file has since been deleted, its row says `file no longer on disk` while the record stays, so you can re-download it.
-
-History is stored in `~/.local/share/ytdl-tui/history.json` (`%APPDATA%\YTDL-TUI` on Windows, `$XDG_DATA_HOME` when set) and keeps the most recent 500 records. Deleting that file only clears the list.
-
-### Preferences, profiles and shortcuts
-
-Press `p` to open the preferences screen. Everything on it is saved to `prefs.json` beside the history file, so it survives restarts.
+Press `h` (or click the `history` chip) to see everything the queue has finished, newest last. Each row shows `✓` for a file that was written or `✗` for a failed job, the title, the path (or the error) and how long ago it happened.
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move between settings |
-| `←` / `→` | Change the highlighted setting |
-| `Enter` | Open the row (folder picker, shortcuts, save profile) or apply the highlighted profile |
-| `Delete` | Remove the highlighted profile |
-| `Esc` | Close |
+| type anything | filter by title, file path or folder |
+| `↑` / `↓` | move the cursor |
+| `Enter` | open the record's folder in your file manager |
+| `Ctrl+R` | queue that download again with the settings it used |
+| `Tab` | cycle the list between `all`, `downloaded` and `failed` |
+| `Ctrl+T` | queue every failed download again |
+| `Delete` | remove the record; the downloaded file is **not** touched |
+| `Esc` | close |
+
+The same actions are on the footer buttons. The title says what is being listed, for example `Search history · showing failed`. A record whose file has since been deleted says `file no longer on disk` but stays, so you can download it again.
+
+History keeps the 500 most recent records in `history.json`; deleting that file only clears the list.
+
+## Preferences, profiles and shortcuts
+
+Press `p`. Everything here is saved to `prefs.json` beside the history file and survives restarts.
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | move between settings |
+| `←` / `→` | change the highlighted setting |
+| `Enter` | open the row (folder picker, shortcuts, save profile) or apply the highlighted profile |
+| `Delete` | remove the highlighted profile |
+| `Esc` | close |
 
 What it holds:
 
-- **Download folder** — the folder every run starts in. `Enter` opens the folder picker; `Esc` there cancels without changing it.
-- **Format, resolution, video codec, audio codec, extras** — the defaults the wizard starts with, so a frequent setup is not rebuilt each time.
-- **Theme** — `Crimson`, `Ocean`, `Forest`, `Amber` or `Mono`. Panels, chips, hints and highlights all change colour.
-- **Keyboard shortcuts** — opens the key editor (below).
+- **Download folder** — where every run starts. `Enter` opens the picker; `Esc` there cancels without changing it.
+- **Format, resolution or bitrate, video codec, audio codec, extras** — the defaults the wizard starts with, so a frequent setup is not rebuilt each time.
+- **Theme** — `Crimson`, `Ocean`, `Forest`, `Amber` or `Mono`; panels, chips, hints and highlights all change colour.
+- **Keyboard shortcuts** — opens the key editor described below.
 - **Save as profile** — stores the current format, layout and extras under a name you type.
 
 A profile keeps the container, quality, both codecs, extras, folder layout and filename prefix. Applying one sets all of those picks and makes them the preferred setup; saving under an existing name replaces that profile.
 
 ### Keyboard shortcuts
 
-`p` → **Keyboard shortcuts** lists the five panels that open from any screen: History, Cookies picker, Preferences, Download statistics and Watch list.
+The editor lists the five panels that open from any screen: History, Cookies picker, Preferences, Download statistics and Watch list.
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move |
-| `Enter` | Start rebinding, then press the new key |
-| `Delete` | Put the highlighted action back on its default key |
-| `Esc` | Cancel a rebind, or go back |
+| `↑` / `↓` | move |
+| `Enter` | start rebinding, then press the new key |
+| `Delete` | put the highlighted action back on its default key |
+| `Esc` | cancel a rebind, or go back |
 
-A key only opens its panel where nothing is being typed, so letters still belong to text fields. A key that another panel already uses is refused, with a note naming that panel.
+A key only opens its panel where nothing is being typed, so letters still belong to text fields. A key another panel already uses is refused, with a note naming that panel.
 
-### Watch list
+## Watch list
 
-Press `m` to see the channels and playlists you follow and the uploads found since the last check.
+Press `m` to see the channels and playlists you follow, and the uploads found since the last check.
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move through the list |
-| `Enter` | Check the highlighted feed, or tick the highlighted upload |
-| `Space` | Tick or untick an upload |
-| `Tab` | Switch between the feeds and the uploads of the highlighted feed |
-| `a` | Add a feed: type or paste a link, then `Enter` saves it |
-| `d` | Download the ticked uploads |
-| `x` / `Delete` | Stop watching a feed, or forget a listed upload |
-| `Esc` | Close |
+| `↑` / `↓` | move through the list |
+| `Enter` | check the highlighted feed, or tick the highlighted upload |
+| `Space` | tick or untick an upload |
+| `Tab` | switch between the feeds and the uploads of the highlighted feed |
+| `a` | add a feed: type or paste a link, `Enter` saves it |
+| `d` | download the ticked uploads |
+| `x` / `Delete` | stop watching a feed, or forget a listed upload |
+| `Esc` | close |
 
-A check asks `yt-dlp` for the newest 20 entries of the feed, records their ids in `feeds.json` and reports only the ones it has not seen before. An upload stays listed until it is downloaded or forgotten, so a check that runs while you are away never hides a video.
+A check asks `yt-dlp` for the newest 20 entries of the feed, records their ids in `feeds.json` and reports only the ones it has not seen before. An upload stays listed until it is downloaded or forgotten, so a check while you were away never hides a video.
 
-Checking only lists; nothing downloads until you press `d`. Uploads that are already in the history with their file on disk, or already in the queue, are marked `already downloaded` and skipped when the batch is queued. Downloads use the format, folder layout, prefix and extras currently chosen in the wizard.
+Checking only lists. Nothing downloads until you press `d`, and the batch uses the format, folder layout, prefix and extras currently chosen in the wizard. Uploads already in the history with their file on disk, or already in the queue, are marked `already downloaded` and skipped when the batch is queued.
 
-### Download statistics
+## Statistics
 
-Press `s` for the statistics panel.
+Press `s`.
 
-- **This session** — finished, failed and canceled downloads, how many are running, the combined speed, the bytes transferred out of the total, and the time left for the slowest job.
-- **Lifetime** — successful and failed totals plus the bytes written, kept in `stats.json` and dated from the first recorded download.
+- **This session** — finished, failed and cancelled downloads, how many are running, the combined speed, the bytes transferred out of the total, and the time left for the slowest job.
+- **Lifetime** — successful and failed totals plus bytes written, kept in `stats.json` and dated from the first recorded download.
 - **Running now** — one line per job with its percentage, speed, transferred size, total size and remaining time.
 
-Speed, transferred size and the estimate come from `yt-dlp`'s own progress line, so they are as precise as the download reports.
+Speed, transferred size and the remaining time come from `yt-dlp`'s own progress line, so they are as exact as the download reports.
 
-### Output naming
+## Mouse
 
-Files are written as:
+Everything is clickable:
+
+| Mouse | Action |
+| --- | --- |
+| Click a list row | highlight it |
+| Click the highlighted row again | open it (folders) or confirm it (options) |
+| Click a video row | toggle its checkbox and move the cursor there |
+| Click a button at the bottom right | `back`, `fetch`, `all`, `none`, `continue`, `use folder`, `quit`, `exit` |
+| Click a chip in the top bar | open statistics, preferences or the watch list (the letter shown is its current key) |
+| Scroll wheel | move through the list, or scroll the log while downloading |
+| Right-click | go back one step (never while downloading) |
+
+Hovering highlights a row or button, so you can see what a click will do.
+
+## Files and settings
+
+Downloads are written as:
 
 ```
 <destination>/<optional subfolder>/<optional prefix><video title>.<mp4|mkv|webm|mp3|m4a|flac|opus>
 ```
 
----
+Existing files are never overwritten; a batch skips what is already there.
 
-## 4. Troubleshooting
+| File | Contents |
+| --- | --- |
+| `history.json` | finished jobs, 500 most recent |
+| `prefs.json` | defaults, theme, key bindings, profiles, parallel limit |
+| `feeds.json` | watch list and the uploads already seen |
+| `stats.json` | lifetime counters |
+
+They all live in `~/.local/share/ytdl-tui` on Linux and macOS (`$XDG_DATA_HOME` is honoured), and in `%APPDATA%\YTDL-TUI` on Windows.
+
+## Troubleshooting
 
 ### Nothing appears after pressing Enter on a link
 
-The input screen now shows the exact reason in red instead of an empty list. Common causes:
+The input screen shows the exact reason in red instead of an empty list. Common causes:
 
-- **Private, age-restricted or removed video** — `yt-dlp` needs cookies for these. Export your browser cookies and run the app after setting `YTDLP_COOKIES`, or download the file in a browser instead.
-- **Wrong URL** — a `youtu.be` link, a `watch?v=` link or a full `playlist?list=` link all work; a truncated link does not.
+- **Private, age-restricted or removed video** — needs cookies: press `c` and pick the browser you are signed in with.
+- **Wrong link** — `youtu.be/…`, `watch?v=…` and `playlist?list=…` all work; a truncated link does not.
 - **Outdated `yt-dlp`** — run `yt-dlp -U` and retry.
-- **No network / blocked network** — check that `yt-dlp` itself works: `yt-dlp -F "<your URL>"`.
+- **No network** — check that `yt-dlp -F "<your link>"` works by itself.
 
 ### "Could not start yt-dlp"
 
 The app had no runnable `yt-dlp` and its own download failed:
 
-1. Check your network, then restart YTDL-TUI — it downloads the latest release next to the executable on start.
-2. If the automatic download stays blocked, install `yt-dlp` on your `PATH` (see 1.2); the app uses that as a fallback.
-3. Delete a broken copy next to the app so it is downloaded again on the next start.
+1. Check the network and restart — the app fetches the latest release next to the executable.
+2. If that stays blocked, install `yt-dlp` on `PATH`; the app uses it as a fallback.
+3. Delete a broken copy next to the app so it is fetched again on the next start.
 
 ### Downloads finish instantly with no files
 
-Check the console panel: `yt-dlp` writes the real error there. The usual ones are a missing FFmpeg (`ffmpeg not found`), an unwritable destination folder, or a format that does not exist for that video (try `Best Available`).
+Read the log panel: `yt-dlp` writes the real error there. The usual ones are a missing FFmpeg, an unwritable destination folder, or a format that does not exist for that video (try the best available quality).
 
 ### "HTTP Error 403: Forbidden" while downloading
 
-YouTube periodically rejects the default player client, and the download stops part-way through. YTDL-TUI already handles this: a failed item is retried up to three times — first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download with no thumbnail, subtitle or chapter embedding. A `429` or bot-check answer waits a few seconds before the next attempt, because those blocks are transient. Watch the log for `retry 1/3` … `retry 3/3` and the final `Done:` or `Failed:` line.
+YouTube periodically rejects the default player client and the download stops part-way. The app already handles it: a failed item is retried up to three times, first through other YouTube clients (`android_vr`, `tv`, `web_safari`), then as a bare download without thumbnail, subtitle or chapter embedding. A `429` or bot check waits a few seconds before the next attempt, because those blocks are transient. Watch the log for `retry 1/3` … `retry 3/3` and the final `Done:` or `Failed:` line.
 
-### "Sign in to confirm you're not a bot" / "HTTP Error 429: Too Many Requests"
+### "Sign in to confirm you're not a bot" or "HTTP Error 429"
 
-This one comes from YouTube, not from a broken install: the IP address is being rate limited, so YouTube answers with its bot check instead of the video. No setting in the TUI can get around it on its own. Two things do help:
+This comes from YouTube, not from a broken install: the IP address is rate limited, so YouTube answers with its bot check instead of the video.
 
-1. **Wait.** A `429` usually clears within minutes to an hour; videos that downloaded earlier will download again.
-2. **Use the cookies from your browser**, where you are already signed in to YouTube. The easiest way is inside the app: press `c` (or click the `cookies: none` chip in the footer) and pick that browser. The session log then shows `Cookies: browser chrome`, and the choice is used for both the metadata lookup and the download. Without the UI:
-```bash
-YTDL_COOKIES_FROM_BROWSER=chrome ./target/release/YTDL-TUI   # or firefox, brave, edge
-YTDL_COOKIES=/path/to/cookies.txt ./target/release/YTDL-TUI  # an exported cookies file
-```
-
-The app passes that straight to `yt-dlp` as `--cookies-from-browser` or `--cookies`, for the metadata lookup and for the download. With neither variable set, no cookies are read and your browser profile is never touched; the choice appears in the session log as `Cookies: browser chrome`.
+1. **Wait.** A `429` usually clears within minutes to an hour.
+2. **Use the cookies of a signed-in browser.** Press `c` in the app and pick that browser, or set `YTDL_COOKIES_FROM_BROWSER=chrome` / `YTDL_COOKIES=/path/cookies.txt` before starting. See [Cookies](#cookies-optional).
 
 ### "No supported JavaScript runtime could be found"
 
-Newer `yt-dlp` builds need a JavaScript runtime to solve YouTube's player challenges. Without one, some formats are missing and downloads can fail. YTDL-TUI looks for `deno`, `node` or `bun` on your `PATH` and passes the first one it finds to `yt-dlp`; the startup output shows it as `JS runtime: deno (/usr/bin/deno)`. Install [Deno](https://deno.com) if that line says none was found.
+Install [Deno](https://deno.com) (or Node/Bun) so the app can pass it to `yt-dlp`; without one, some formats are missing.
 
-If every attempt still fails, the local `yt-dlp` is almost certainly too old — run `yt-dlp -U` (or reinstall the latest release binary) and try again.
+### MP3 conversion, subtitles or chapters fail
 
-### MP3 or subtitle/chapter embedding fails
+FFmpeg must be on `PATH` and be a full build: `ffmpeg -version` and `ffmpeg -encoders | grep mp3`.
 
-FFmpeg must be on `PATH` and must be a full build. Verify with `ffmpeg -version` and `ffmpeg -encoders | grep mp3`.
+### The log shows WARN lines
 
-### The log shows yellow WARN lines
+Those are `yt-dlp` warnings (an outdated `yt-dlp`, no JavaScript runtime, a missing subtitle track). They do not stop the download; only `ERR:` lines are real failures.
 
-They are `yt-dlp` warnings (an outdated `yt-dlp`, no JavaScript runtime, a missing subtitle track). They do not stop the download; only `ERR:` lines are real failures.
+### A whole playlist downloads although one video was chosen
 
-### A video downloads its whole playlist
-
-Paste the plain video URL (`watch?v=…` without `&list=…`). YTDL-TUI always downloads items individually and passes `--no-playlist`, so selection stays exactly what you confirmed on step 3.
+Paste the plain video link (`watch?v=…` without `&list=…`). The app always downloads item by item and passes `--no-playlist`, so the result matches what you confirmed on step 3.
 
 ### Characters look garbled in filenames
 
-Filenames come straight from the video titles. Use a custom subfolder to keep things tidy, or rename files afterwards — the app intentionally keeps the original titles.
+Filenames come from the video titles. Use a custom subfolder to keep things tidy, or rename files afterwards; the app intentionally keeps the original titles.
 
----
+## Notes
 
-## 5. Notes
-
-- Downloads never overwrite existing files; re-running a batch skips files that already exist.
-- `yt-dlp` is the component that actually downloads: keeping it current fixes most failures.
-- Only download content you have the right to download, and respect the terms of service of the site you use.
+- Downloads never overwrite existing files; re-running a batch skips what already exists.
+- `yt-dlp` does the actual downloading, so keeping it current fixes most failures — the app refreshes its own copy daily.
+- Only download content you have the right to download, and respect the terms of service of the sites you use.
