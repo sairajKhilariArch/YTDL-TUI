@@ -20,9 +20,13 @@ Everything from prerequisites to a finished download, plus fixes for the usual f
 
 ## Before you start
 
-### FFmpeg (required)
+### FFmpeg (installed for you)
 
 `yt-dlp` needs FFmpeg to merge separate video and audio streams, convert to MP3, and embed subtitles, chapters and thumbnails.
+
+You do not have to install it. At startup the app looks next to itself, in a `bin` folder beside it, and then on `PATH`. When it finds none it downloads a managed copy next to the executable, with a progress line for the download, and uses that. The startup output names the one in use: `FFmpeg: C:\…\ffmpeg.exe`.
+
+Installing your own build is optional; it takes precedence over nothing but is used just the same:
 
 | System | Install |
 | --- | --- |
@@ -31,7 +35,9 @@ Everything from prerequisites to a finished download, plus fixes for the usual f
 | macOS | `brew install ffmpeg` |
 | Windows | `winget install Gyan.FFmpeg`, or download from <https://ffmpeg.org/download.html> and add its `bin` folder to `PATH` |
 
-Check it with `ffmpeg -version`. A copy placed next to the app (`ffmpeg.exe`, or `bin\ffmpeg.exe`) is used too. Whichever one is found is printed at startup as `FFmpeg: …`; a line saying `FFmpeg: not found` means merging, MP3 conversion and thumbnails will fail.
+macOS has no static build the app can fetch, so there it stays a manual install. Check any copy with `ffmpeg -version`.
+
+If the download fails (offline, a blocked host, no room on disk) the app still starts and shows a **dependencies** panel listing what is missing and the command that installs it; `Enter` dismisses it and the rest of the interface works as usual.
 
 ### yt-dlp (managed for you)
 
@@ -376,6 +382,10 @@ This comes from YouTube, not from a broken install: the IP address is rate limit
 ### "No supported JavaScript runtime could be found"
 
 Install [Deno](https://deno.com) (or Node/Bun) so the app can pass it to `yt-dlp`; without one, some formats are missing.
+
+### A "dependencies" panel appears at startup
+
+One or more of `yt-dlp`, FFmpeg and a JavaScript runtime could not be found or downloaded. The panel names each one, what it is for, and the command that installs it; on Windows that is `winget install yt-dlp`, `winget install Gyan.FFmpeg` and `winget install DenoLand.Deno`. Install what you need, restart the app, and the panel stays away.
 
 ### It exits at once saying it "needs a real terminal"
 

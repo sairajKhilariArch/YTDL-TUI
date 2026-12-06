@@ -15,6 +15,10 @@ mod watch;
 /// folder the TUI was started from.
 static YTDLP_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// Resolved FFmpeg location. Filled by the startup check, which may install
+/// a managed copy before anything asks for it.
+static FFMPEG_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
 fn ytdlp_binary_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "yt-dlp.exe"
@@ -57,9 +61,13 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
 /// subfolder included), then on PATH; a copy the app ships needs
 /// `--ffmpeg-location` because yt-dlp only searches PATH by itself.
 fn ffmpeg_location() -> Option<PathBuf> {
-    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| {
+    FFMPEG_PATH.get_or_init(locate_ffmpeg).clone()
+}
+
+/// Where FFmpeg is looked for: next to the app, in a `bin` folder beside it,
+/// then on PATH.
+fn locate_ffmpeg() -> Option<PathBuf> {
+    let find = || -> Option<PathBuf> {
             let name = if cfg!(target_os = "windows") {
                 "ffmpeg.exe"
             } else {
@@ -78,8 +86,8 @@ fn ffmpeg_location() -> Option<PathBuf> {
                 return Some(PathBuf::from(name));
             }
             None
-        })
-        .clone()
+    };
+    find()
 }
 
 /// Whether this ffmpeg build actually starts.
@@ -297,6 +305,252 @@ fn ensure_ytdlp_exists() -> PathBuf {
     PathBuf::from("yt-dlp")
 }
 
+/// A dependency the app could not provide for itself, with the command that
+/// installs it by hand.
+struct MissingDep {
+    name: &'static str,
+    what: &'static str,
+    install: &'static str,
+}
+
+/// Everything still missing after the automatic install attempts, with the
+/// per-platform command that fixes it.
+fn missing_dependencies(ytdlp: &Path) -> Vec<MissingDep> {
+    let mut missing = Vec::new();
+
+    if !runs(ytdlp) {
+        missing.push(MissingDep {
+            name: "yt-dlp",
+            what: "reads links, lists videos and downloads them",
+            install: if cfg!(target_os = "windows") {
+                "winget install yt-dlp"
+            } else if cfg!(target_os = "macos") {
+                "brew install yt-dlp"
+            } else {
+                "sudo apt install yt-dlp   (or: pip install yt-dlp)"
+            },
+        });
+    }
+
+    if ffmpeg_location().is_none() {
+        missing.push(MissingDep {
+            name: "FFmpeg",
+            what: "merges video with audio, converts to MP3, embeds thumbnails, subtitles and chapters",
+            install: if cfg!(target_os = "windows") {
+                "winget install Gyan.FFmpeg"
+            } else if cfg!(target_os = "macos") {
+                "brew install ffmpeg"
+            } else {
+                "sudo apt install ffmpeg"
+            },
+        });
+    }
+
+    if js_runtime().is_none() {
+        missing.push(MissingDep {
+            name: "JavaScript runtime (optional)",
+            what: "solves YouTube's player challenges; without one some formats are unavailable",
+            install: if cfg!(target_os = "windows") {
+                "winget install DenoLand.Deno"
+            } else if cfg!(target_os = "macos") {
+                "brew install deno"
+            } else {
+                "curl -fsSL https://deno.land/install.sh | sh"
+            },
+        });
+    }
+
+    missing
+}
+
+/// The FFmpeg archive for this platform. macOS has no static build the app can
+/// rely on, so there it only reports the `brew` command.
+fn ffmpeg_archive() -> Option<&'static str> {
+    if cfg!(target_os = "windows") {
+        Some("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip")
+    } else if cfg!(target_os = "linux") {
+        Some(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz",
+        )
+    } else {
+        None
+    }
+}
+
+/// Streams a URL into a file, reporting progress in whole tens of per cent so a
+/// large download does not look frozen.
+fn download_file(url: &str, into: &Path) -> bool {
+    let response = match ureq::get(url).call() {
+        Ok(response) => response,
+        Err(error) => {
+            eprintln!("  download failed: {}", error);
+            return false;
+        }
+    };
+    let total = response
+        .header("content-length")
+        .and_then(|value| value.parse::<u64>().ok());
+    let mut reader = response.into_reader();
+    let mut file = match File::create(into) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("  could not write {}: {}", into.display(), error);
+            return false;
+        }
+    };
+
+    let mut written = 0u64;
+    let mut reported = 0u64;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) => {
+                eprintln!("  download failed: {}", error);
+                return false;
+            }
+        };
+        if file.write_all(&chunk[..read]).is_err() {
+            eprintln!("  could not write {}", into.display());
+            return false;
+        }
+        written += read as u64;
+        if let Some(total) = total {
+            let percent = written * 100 / total.max(1);
+            if percent >= reported + 10 {
+                reported = percent - percent % 10;
+                eprintln!(
+                    "  {}% of {:.0} MB",
+                    reported,
+                    total as f64 / 1_048_576.0
+                );
+            }
+        }
+    }
+
+    file.flush().is_ok() && written > 0
+}
+
+/// The first file called `name` under `root`, `depth` folders deep.
+fn find_file(root: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    if depth == 0 {
+        return None;
+    }
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            folders.push(path);
+        } else if path
+            .file_name()
+            .map(|file| file.to_string_lossy().eq_ignore_ascii_case(name))
+            .unwrap_or(false)
+        {
+            return Some(path);
+        }
+    }
+    folders
+        .into_iter()
+        .find_map(|folder| find_file(&folder, name, depth - 1))
+}
+
+/// Unpacks an archive with the `tar` the system already has (bsdtar on Windows
+/// 10+ reads zip), falling back to PowerShell for zips on Windows.
+fn unpack(archive: &Path, into: &Path) -> bool {
+    let _ = fs::create_dir_all(into);
+    let unpacked = Command::new("tar")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(into)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if unpacked {
+        return true;
+    }
+    if cfg!(target_os = "windows") {
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                archive.display(),
+                into.display()
+            ))
+            .status();
+        return fs::read_dir(into).map(|mut dir| dir.next().is_some()).unwrap_or(false);
+    }
+    false
+}
+
+/// Copies a downloaded FFmpeg and ffprobe next to the app. Merging, MP3
+/// conversion and thumbnails need FFmpeg, so it is fetched rather than left to
+/// the reader; the download is large, which the startup output says first.
+fn install_ffmpeg() -> Option<PathBuf> {
+    let url = ffmpeg_archive()?;
+    let dir = executable_dir().or_else(|| std::env::current_dir().ok())?;
+    let binary = if cfg!(target_os = "windows") {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let probe_name = if cfg!(target_os = "windows") {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    };
+    let target = dir.join(binary);
+    let probe = dir.join(probe_name);
+
+    eprintln!("FFmpeg is missing. Downloading a managed copy, this can take a while.");
+    let work = std::env::temp_dir().join(format!("ytdl-tui-ffmpeg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    let archive = work.join("ffmpeg-archive");
+    let ready = fs::create_dir_all(&work).is_ok()
+        && download_file(url, &archive)
+        && unpack(&archive, &work)
+        && find_file(&work, binary, 4).is_some();
+
+    if ready {
+        if let Some(found) = find_file(&work, binary, 4) {
+            let _ = fs::copy(&found, &target);
+        }
+        if let Some(found) = find_file(&work, probe_name, 4) {
+            let _ = fs::copy(&found, &probe);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+            let _ = fs::set_permissions(&probe, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
+
+    if provides_ffmpeg(&target) {
+        let _ = FFMPEG_PATH.set(Some(target.clone()));
+        return Some(target);
+    }
+
+    let _ = fs::remove_file(&target);
+    eprintln!("FFmpeg could not be installed automatically.");
+    None
+}
+
+/// Makes sure every dependency the app can install itself is present. Whatever
+/// is still missing afterwards is reported in the interface at startup.
+fn ensure_dependencies() {
+    if FFMPEG_PATH.get().is_some() {
+        return;
+    }
+    if let Some(found) = locate_ffmpeg() {
+        let _ = FFMPEG_PATH.set(Some(found));
+        return;
+    }
+    let _ = install_ffmpeg();
+}
+
 fn is_in_path(cmd: &str) -> bool {
     let file = if cfg!(target_os = "windows") {
         format!("{}.exe", cmd)
@@ -349,7 +603,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
 };
 use serde::Deserialize;
 use std::{
@@ -514,6 +768,11 @@ struct App {
     history_note: String,
     recorded: Vec<(usize, queue::JobState)>,
 
+    // Dependencies still missing after the automatic install attempts, and
+    // whether their panel has been dismissed
+    missing_deps: Vec<MissingDep>,
+    deps_open: bool,
+
     // Message shown on the input screen (errors, hints)
     status_message: String,
 
@@ -619,6 +878,8 @@ impl App {
             history_return: AppState::SelectDirectory,
             history_note: String::new(),
             recorded: Vec::new(),
+            missing_deps: Vec::new(),
+            deps_open: false,
             status_message: String::new(),
             tick: 0,
             hit_areas: Vec::new(),
@@ -727,10 +988,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let ytdlp_path = ensure_ytdlp_exists();
     println!("Using yt-dlp: {}", ytdlp_path.display());
-    let _ = YTDLP_PATH.set(ytdlp_path);
+    let _ = YTDLP_PATH.set(ytdlp_path.clone());
+    ensure_dependencies();
     for note in yt_dlp_notes(0) {
         println!("{}", note);
     }
+    let missing = missing_dependencies(&ytdlp_path);
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
@@ -738,6 +1001,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new();
+    app.deps_open = !missing.is_empty();
+    app.missing_deps = missing;
     let res = run_app(&mut terminal, &mut app);
 
     disable_raw_mode()?;
@@ -783,6 +1048,18 @@ fn run_app<B: ratatui::backend::Backend>(
                     && key.code == KeyCode::Char('c')
                 {
                     return Ok(());
+                }
+
+                // A missing dependency is more urgent than the screen
+                // behind it, so it takes the first key press.
+                if app.deps_open {
+                    if matches!(
+                        key.code,
+                        KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ') | KeyCode::Char('q')
+                    ) {
+                        app.deps_open = false;
+                    }
+                    continue;
                 }
 
                 // Panels open from any screen except the ones that take
@@ -2770,6 +3047,84 @@ fn render_input_panel(
 }
 
 fn ui(f: &mut ratatui::Frame, app: &mut App) {
+    ui_frame(f, app);
+    if app.deps_open {
+        render_missing_deps(f, app);
+    }
+}
+
+/// The missing-dependency panel: what is absent, what it is for, and the
+/// command that installs it. Drawn over the whole interface so it cannot be
+/// missed, and dismissed with Enter before anything else works.
+fn render_missing_deps(f: &mut ratatui::Frame, app: &App) {
+    let screen = f.size();
+    let width = screen.width.saturating_sub(8).clamp(30, 88);
+    let wanted = (app.missing_deps.len() as u16) * 4 + 7;
+    let height = wanted.min(screen.height.saturating_sub(2)).max(7);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    f.render_widget(Clear, area);
+
+    let mut lines: Vec<Line<'static>> = vec![
+        Line::from(Span::styled(
+            "Some dependencies are missing",
+            Style::default()
+                .fg(warn_colour())
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "They could not be installed automatically. Install them, then restart.",
+            Style::default().fg(muted()),
+        )),
+    ];
+    for dep in &app.missing_deps {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled("! ", Style::default().fg(warn_colour())),
+            Span::styled(
+                dep.name,
+                Style::default()
+                    .fg(text_colour())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        lines.push(Line::from(Span::styled(
+            format!("  {}", dep.what),
+            Style::default().fg(muted()),
+        )));
+        lines.push(Line::from(vec![
+            Span::styled("  run: ", Style::default().fg(muted())),
+            Span::styled(dep.install, Style::default().fg(ok_colour())),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Press Enter to carry on anyway",
+        Style::default().fg(muted()),
+    )));
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(warn_colour()))
+        .title(Span::styled(
+            " dependencies ",
+            Style::default()
+                .fg(warn_colour())
+                .add_modifier(Modifier::BOLD),
+        ));
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
     app.tick = app.tick.wrapping_add(1);
 
     let chunks = Layout::default()

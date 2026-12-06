@@ -13,7 +13,7 @@ cargo build --release
 ./target/release/YTDL-TUI       # YTDL-TUI.exe on Windows
 ```
 
-FFmpeg on your `PATH` is the only thing you install yourself. The app keeps its own copy of `yt-dlp` next to the executable and refreshes it once a day.
+The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it downloads whichever is missing (and refreshes `yt-dlp` once a day), so a fresh machine needs nothing installed. If something cannot be fetched, a panel at startup names it and the command that installs it.
 
 ## What it does
 
