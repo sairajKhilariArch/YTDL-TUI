@@ -363,6 +363,10 @@ enum Action {
     Cookies,
     /// The `history` chip in the footer.
     History,
+    /// The top-bar chips that open the panels.
+    Prefs,
+    Stats,
+    Monitor,
     HistoryOpen,
     HistoryRetry,
     HistoryRetryFailed,
@@ -1681,6 +1685,9 @@ fn run_action(app: &mut App, action: Action) {
         Action::MoreWorkers => adjust_max(app, true),
         Action::FewerWorkers => adjust_max(app, false),
         Action::History => open_history(app),
+        Action::Prefs => open_panel(app, AppState::Prefs),
+        Action::Stats => open_panel(app, AppState::Stats),
+        Action::Monitor => open_panel(app, AppState::Monitor),
         Action::HistoryOpen => history_open_folder(app),
         Action::HistoryRetry => history_retry(app),
         Action::HistoryRetryFailed => history_retry_failed(app),
@@ -2186,7 +2193,7 @@ fn key_hint(label: &str, text: &str) -> Vec<Span<'static>> {
     ]
 }
 
-fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
+fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_colour()))
@@ -2248,15 +2255,57 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App) {
     }
     f.render_widget(Paragraph::new(Line::from(chips)), parts[0]);
 
-    let right = Paragraph::new(Line::from(vec![
-        Span::styled("step ", Style::default().fg(muted())),
-        Span::styled(
-            format!("{}/{} ", current + 1, STEP_NAMES.len()),
-            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
+    // The panels that open from anywhere, with the keys bound to them, so the
+    // mouse can reach them as well as the keyboard.
+    let controls = [
+        (
+            app.prefs.shortcuts.get(prefs::Shortcut::Stats),
+            "stats",
+            Action::Stats,
         ),
-    ]))
-    .alignment(Alignment::Right);
-    f.render_widget(right, parts[1]);
+        (
+            app.prefs.shortcuts.get(prefs::Shortcut::Prefs),
+            "prefs",
+            Action::Prefs,
+        ),
+        (
+            app.prefs.shortcuts.get(prefs::Shortcut::Monitor),
+            "watch",
+            Action::Monitor,
+        ),
+    ];
+    let widths: Vec<u16> = controls
+        .iter()
+        .map(|(_, label, _)| label.chars().count() as u16 + 2)
+        .collect();
+    let total: u16 = widths.iter().sum::<u16>() + controls.len().saturating_sub(1) as u16;
+    let mut x = parts[1].x + parts[1].width.saturating_sub(total);
+
+    for ((key, label, action), width) in controls.iter().zip(widths.iter()) {
+        let rect = Rect {
+            x,
+            y: parts[1].y,
+            width: *width,
+            height: 1,
+        };
+        let style = if ui.is_hovered(*action) {
+            Style::default()
+                .fg(Color::Black)
+                .bg(accent())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(muted())
+        };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("{} {}", key, label),
+                style,
+            ))),
+            rect,
+        );
+        ui.add(rect, *action);
+        x = x.saturating_add(width + 1);
+    }
 }
 
 fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits) {
@@ -2653,13 +2702,12 @@ fn ui(f: &mut ratatui::Frame, app: &mut App) {
         ])
         .split(f.size());
 
-    render_top_bar(f, chunks[0], app);
-    let body = chunks[1];
-
     let mut ui_hits = UiHits {
         areas: Vec::new(),
         hovered: app.hovered,
     };
+    render_top_bar(f, chunks[0], app, &mut ui_hits);
+    let body = chunks[1];
 
     match app.state {
         AppState::SelectDirectory => {

@@ -91,6 +91,7 @@ Everything is clickable with the mouse as well:
 | Click the highlighted row again | Open it (folders) or confirm it (options) |
 | Click a video row | Toggle its checkbox and move the cursor there |
 | Click a button at the bottom right | `back`, `fetch`, `all`, `none`, `continue`, `use folder`, `quit`, `exit` |
+| Click a chip in the top bar | Open download statistics, preferences or the watch list (the letter shown is its current key) |
 | Scroll wheel | Move through the list, or scroll the session log while downloading |
 | Right-click | Go back one step (never while downloading) |
 
