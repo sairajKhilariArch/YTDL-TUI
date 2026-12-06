@@ -60,6 +60,13 @@ pub struct JobSpec {
     pub cookies: usize,
 }
 
+impl JobSpec {
+    /// True when the job extracts audio instead of downloading video.
+    fn wants_audio(&self) -> bool {
+        !self.audio_format.is_empty()
+    }
+}
+
 pub struct Job {
     pub id: usize,
     pub spec: JobSpec,
@@ -302,10 +309,28 @@ fn finish(queue: &Queue, id: usize, state: JobState, error: String, output: Opti
     });
 }
 
-/// Downloads one job, escalating the way the single-file path always did: the
-/// chosen settings first, then other YouTube clients, then a bare download
-/// without post-processing. A 429 or the bot check is answered with a pause
-/// instead of an immediate retry.
+/// What one rung of the download ladder allows.
+struct Rung {
+    /// Ask other YouTube clients for the streams, for a rejected request.
+    other_clients: bool,
+    /// Embed thumbnails, subtitles and chapters (all of which need FFmpeg).
+    extras: bool,
+    /// Take one finished file with nothing merged, converted or embedded, so
+    /// a source whose streams do not fit the chosen container still lands.
+    bare: bool,
+}
+
+/// The four rungs: the chosen settings, then other clients, then the same
+/// without extras, then one plain file.
+const LADDER: [Rung; 4] = [
+    Rung { other_clients: false, extras: true, bare: false },
+    Rung { other_clients: true, extras: true, bare: false },
+    Rung { other_clients: true, extras: false, bare: false },
+    Rung { other_clients: true, extras: false, bare: true },
+];
+
+/// Downloads one job, walking the ladder in `LADDER`. A 429 or the bot check
+/// is answered with a pause instead of an immediate retry.
 fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
     let index = match find(queue, id) {
         Some(index) => index,
@@ -355,10 +380,10 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
         format!(
             "Format: {} ({})",
             spec.format,
-            if spec.audio_format.is_empty() {
-                format!("merge to {}", spec.container)
-            } else {
+            if spec.wants_audio() {
                 format!("extract {} at {}", spec.audio_format, spec.bitrate)
+            } else {
+                format!("merge to {}", spec.container)
             }
         ),
     );
@@ -366,20 +391,31 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
 
     let mut last_error = String::new();
 
-    for attempt in 0..4u8 {
+    for (attempt, step) in LADDER.iter().enumerate() {
         if state_of(queue, id) != Some(JobState::Running) {
             return;
         }
 
         if attempt > 0 {
+            let plain = if step.bare {
+                " (plain file, nothing merged or converted)"
+            } else {
+                ""
+            };
             log_line(
                 &log,
-                format!("  retry {}/3 - previous attempt: {}", attempt, last_error),
+                format!(
+                    "  retry {}/{} - previous attempt: {}{}",
+                    attempt,
+                    LADDER.len() - 1,
+                    last_error,
+                    plain
+                ),
             );
             let throttle = last_error.contains("429")
                 || last_error.contains("Sign in to confirm")
                 || last_error.contains("not a bot");
-            let seconds = if throttle { 4 * u64::from(attempt) } else { 1 };
+            let seconds = if throttle { 4 * attempt as u64 } else { 1 };
             for _ in 0..seconds * 10 {
                 thread::sleep(Duration::from_millis(100));
                 if state_of(queue, id) != Some(JobState::Running) {
@@ -388,25 +424,16 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             }
         }
 
-        // The last attempt stops trying to shape the file: the best single
-        // format the site offers, nothing merged, converted or embedded. It
-        // needs no FFmpeg and works when the chosen streams do not fit.
-        let bare = attempt == 3;
-        if bare {
-            log_line(
-                &log,
-                "  fallback: best single file, no merging or conversion".to_string(),
-            );
-        }
+        let format = if !step.bare {
+            spec.format.as_str()
+        } else if spec.wants_audio() {
+            "ba/b"
+        } else {
+            "b"
+        };
 
         let mut cmd = Command::new(ytdlp);
-        cmd.arg("-P").arg(&spec.dir);
-        let format = if bare {
-            if spec.audio_format.is_empty() { "b" } else { "ba/b" }
-        } else {
-            spec.format.as_str()
-        };
-        cmd.args(["-f", format]);
+        cmd.arg("-P").arg(&spec.dir).args(["-f", format]);
         cmd.args([
             "--no-playlist",
             "--ignore-errors",
@@ -423,14 +450,14 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
         ]);
         cmd.args(yt_dlp_extras(spec.cookies));
 
-        if attempt > 0 {
+        if step.other_clients {
             cmd.args([
                 "--extractor-args",
                 "youtube:player_client=android_vr,tv,web_safari",
             ]);
         }
 
-        if attempt < 2 {
+        if step.extras {
             cmd.args([
                 "--embed-thumbnail",
                 "--add-metadata",
@@ -445,10 +472,8 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             }
         }
 
-        if !bare {
-            if spec.audio_format.is_empty() {
-                cmd.args(["--merge-output-format", &spec.container]);
-            } else {
+        if !step.bare {
+            if spec.wants_audio() {
                 cmd.args([
                     "-x",
                     "--audio-format",
@@ -456,6 +481,8 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
                     "--audio-quality",
                     &spec.bitrate,
                 ]);
+            } else {
+                cmd.args(["--merge-output-format", &spec.container]);
             }
         }
 
