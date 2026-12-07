@@ -1,6 +1,6 @@
 [package]
 name = "YTDL-TUI"
-version = "14.3.16"
+version = "14.3.17"
 edition = "2024"
 
 [dependencies]
