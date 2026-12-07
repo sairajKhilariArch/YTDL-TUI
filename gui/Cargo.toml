@@ -1,0 +1,14 @@
+[package]
+name = "ytdl-gui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "YTDL-TUI's downloader in a desktop window (Slint), sharing the engine with the terminal front end"
+
+[dependencies]
+# Same engine, queue, history and preferences as the terminal app.
+YTDL-TUI = { path = ".." }
+slint = "1"
+
+[build-dependencies]
+slint-build = "1"

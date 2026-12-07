@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crate::engine::{log_line, read_stderr, read_stdout, yt_dlp_extras, yt_dlp_notes};
 use crate::stats::Progress;
-use crate::{log_line, read_stderr, read_stdout, yt_dlp_extras, yt_dlp_notes};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobState {
