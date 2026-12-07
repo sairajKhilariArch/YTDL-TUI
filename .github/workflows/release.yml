@@ -2,7 +2,7 @@ name: Release & publish
 
 on:
   push:
-    branches: [main]
+    branches: [main, gui]
   workflow_dispatch:
 
 concurrency:
@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,14 +39,26 @@ jobs:
           declared=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
           git fetch --tags --force
           version="$declared"
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            IFS=. read -r major minor patch <<< "$version"
-            version="$major.$minor.$((patch + 1))"
-            echo "v$declared is already published, bumping to $version"
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+              IFS=. read -r major minor patch <<< "$version"
+              version="$major.$minor.$((patch + 1))"
+              echo "v$declared is already published, bumping to $version"
+            fi
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            # Every commit on a side branch gets its own tag, so a build from it
+            # can never collide with a version published from main.
+            short=$(git rev-parse --short=7 HEAD)
+            echo "tag=${GITHUB_REF_NAME}-v$version-$short" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "tagging this commit as ${GITHUB_REF_NAME}-v$version-$short"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Record the version in Cargo.toml
+        if: github.ref_name == 'main'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -249,22 +263,28 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          tag="v$VERSION"
+          tag="${TAG:-v$VERSION}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber
           else
-            gh release create "$tag" dist/* \
-              --title "YTDL-TUI $tag" \
-              --target "$(git rev-parse HEAD)" \
-              --generate-notes
+            flags=()
+            if [ "${PRERELEASE}" = "true" ]; then
+              flags+=(--prerelease --title "YTDL GUI build $tag")
+            else
+              flags+=(--title "YTDL-TUI $tag")
+            fi
+            gh release create "$tag" dist/* "${flags[@]}"               --target "$(git rev-parse HEAD)"               --generate-notes
           fi
           echo "published $tag"
 
       - name: Write the version into index.html
+        if: github.ref_name == 'main'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -287,6 +307,7 @@ jobs:
           PY
 
       - name: Commit the page update
+        if: github.ref_name == 'main'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -315,21 +336,21 @@ jobs:
           fi
 
       - name: Stage the page
-        if: steps.pages.outputs.enabled == 'true'
+        if: github.ref_name == 'main' && steps.pages.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           mkdir -p _site
           cp index.html _site/index.html
 
       - uses: actions/upload-pages-artifact@v3
-        if: steps.pages.outputs.enabled == 'true'
+        if: github.ref_name == 'main' && steps.pages.outputs.enabled == 'true'
         with:
           path: _site
 
   deploy-pages:
     name: Deploy page
     needs: publish
-    if: needs.publish.outputs.pages == 'true'
+    if: github.ref_name == 'main' && needs.publish.outputs.pages == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

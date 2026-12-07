@@ -43,10 +43,16 @@ changing it in one front end changes it for the other.
 
 ## Shipping
 
-The release workflow builds this package on `windows-latest` and publishes
-`YTDL-GUI-Windows-x86_64.exe` (plus its checksum) beside the TUI and APK assets.
-The website reads the release through the GitHub API and labels the asset
-"Desktop window (Slint)".
+Every push to the `gui` branch runs the same release workflow as `main`, side by
+side and in its own concurrency group. Branch builds are tagged
+`gui-v<version>-<short sha>`, so each commit gets its own pre-release and never
+collides with a version published from `main`; the version bump of `Cargo.toml`
+and the site deployment stay `main`'s business.
+
+Each of those releases carries the same assets as a `main` release, including
+`YTDL-GUI-Windows-x86_64.exe` (built on `windows-latest`) and its checksum. The
+website lists stable releases in the main grid and the last few branch builds
+under "GUI branch builds", labelling the GUI binary "Desktop window (Slint)".
 
 ## Limits
 

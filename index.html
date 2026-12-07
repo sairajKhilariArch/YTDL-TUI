@@ -155,6 +155,8 @@
     .download-note strong{color:var(--accent-text)}
     .download-status{font:11px var(--mono);color:var(--muted);margin-top:14px;line-height:1.7}
     .download-status a{color:var(--accent-text);text-decoration:underline}
+    .gui-builds{margin-top:18px}
+    .gui-builds .kicker{margin-bottom:8px}
 
     .workflow{display:grid;grid-template-columns:.8fr 1.2fr;gap:48px;align-items:start}
     .steps{display:grid}
@@ -362,6 +364,10 @@
           <article class="release-group">
             <div class="release-empty">Open the latest release to see the available downloads for your system.</div>
           </article>
+        </div>
+        <div class="gui-builds" id="guiBuilds" hidden>
+          <div class="kicker">GUI branch builds</div>
+          <div class="release-list" id="guiGrid"></div>
         </div>
         <div class="download-note"><strong>Heads up:</strong> only files actually attached to a release are listed — a Windows <code>.exe</code>, a Linux binary, and an Android <code>.apk</code> for arm64 phones on Android 8.0 or newer (sideloaded; there is no Play Store listing). Download the asset that matches your platform: a Windows binary will not run on Linux, and neither will install as an APK.</div>
         <div class="download-status" id="downloadStatus">If automatic asset detection is unavailable, use the <a href="https://github.com/sairajKhilariArch/YTDL-TUI/releases/latest" target="_blank" rel="noreferrer">latest release page</a>.</div>
@@ -692,7 +698,7 @@
       /* ---- releases ---- */
       (async function loadReleaseDownloads() {
         var repo = 'sairajKhilariArch/YTDL-TUI';
-        var releasesUrl = 'https://api.github.com/repos/' + repo + '/releases?per_page=10';
+        var releasesUrl = 'https://api.github.com/repos/' + repo + '/releases?per_page=30';
         var releasePage = 'https://github.com/' + repo + '/releases';
         var grid = document.getElementById('downloadGrid');
         var version = document.getElementById('releaseVersion');
@@ -732,12 +738,17 @@
             status.innerHTML = 'Open <a href="' + releasePage + '" target="_blank" rel="noreferrer">GitHub Releases</a> to check availability.';
             return;
           }
-          var latest = releases[0];
+          var isBranchBuild = function (release) {
+            return (release.tag_name || '').indexOf('gui-') === 0;
+          };
+          var stableReleases = releases.filter(function (release) { return !isBranchBuild(release); });
+          var branchBuilds = releases.filter(isBranchBuild).slice(0, 4);
+          var latest = stableReleases[0] || releases[0];
           version.textContent = (latest.tag_name || latest.name || 'Latest release') + ' · direct downloads';
           date.textContent = latest.published_at
             ? 'Latest published ' + new Date(latest.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
             : 'Latest published release';
-          grid.innerHTML = releases.map(function (release, index) {
+          var group = function (release, index) {
             var name = escapeHtml(release.name || release.tag_name || 'Release');
             var tag = escapeHtml(release.tag_name || '');
             var dateText = release.published_at
@@ -751,7 +762,18 @@
               return '<div class="asset-item"><div class="asset-name"><strong>' + safeName + '</strong><span>' + kind + ' · ' + sizeLabel(asset.size) + '</span></div><a class="asset-download" href="' + safeUrl + '" download aria-label="Download ' + safeName + '">↓ Download</a></div>';
             }).join('') : '<div class="release-empty">No binary assets attached to this release. Open the release page for source code and notes.</div>';
             return '<article class="release-group"><div class="release-group-head"><div><h3>' + name + '</h3><p>' + tag + ' · ' + escapeHtml(dateText) + (release.prerelease ? ' · Pre-release' : '') + '</p></div>' + (index === 0 ? '<span class="latest-pill">LATEST</span>' : '') + '</div><div class="asset-list">' + assetMarkup + '</div></article>';
-          }).join('');
+          };
+
+          grid.innerHTML = stableReleases.length
+            ? stableReleases.map(group).join('')
+            : '<article class="release-group"><div class="release-empty">No stable release found yet. The GUI branch builds are listed below.</div></article>';
+
+          var guiSection = document.getElementById('guiBuilds');
+          var guiGrid = document.getElementById('guiGrid');
+          if (guiSection && guiGrid) {
+            guiGrid.innerHTML = branchBuilds.map(group).join('');
+            guiSection.hidden = branchBuilds.length === 0;
+          }
           status.innerHTML = 'Only files actually uploaded to GitHub Releases are shown. <a href="' + releasePage + '" target="_blank" rel="noreferrer">All release notes ↗</a>';
         } catch (error) {
           version.textContent = 'Browse published releases';
