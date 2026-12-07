@@ -18,8 +18,10 @@ export component MainWindow inherits Window {
     in-out property <string> link <=> link-field.text;
     in-out property <int> quality-index: 0;
     in-out property <[JobRow]> jobs;
-    in property <string> folder;
-    in property <string> status: "Ready";
+    in-out property <string> folder;
+    in property <string> status: "No jobs";
+    // What the last button press did, so the queue line cannot hide it.
+    in property <string> note: "";
     // 0.0 - 1.0, the furthest along of the running jobs.
     in property <float> progress: 0;
     in property <bool> busy: false;
@@ -28,6 +30,7 @@ export component MainWindow inherits Window {
     callback cancel();
     callback retry();
     callback select(int);
+    callback folder-changed();
 
     VerticalLayout {
         padding: 16px;
@@ -79,12 +82,20 @@ export component MainWindow inherits Window {
                 text: "Retry";
                 clicked => { root.retry(); }
             }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
             Text {
-                text: root.folder;
+                text: "Folder";
                 color: #8a8695;
                 font-size: 12px;
                 vertical-alignment: center;
-                overflow: elide;
+            }
+            folder-field := LineEdit {
+                text <=> root.folder;
+                horizontal-stretch: 1;
+                edited => { root.folder-changed(); }
             }
         }
 
@@ -93,6 +104,12 @@ export component MainWindow inherits Window {
         Text {
             text: root.status;
             color: #b9b4c2;
+            font-size: 12px;
+        }
+
+        Text {
+            text: root.note;
+            color: #ffc4a8;
             font-size: 12px;
         }
 

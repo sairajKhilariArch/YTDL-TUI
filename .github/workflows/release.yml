@@ -196,9 +196,41 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  gui:
+    name: Build the desktop GUI
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # No --locked: the version bump above rewrites the root package version,
+      # and gui/Cargo.lock has to follow it.
+      - name: Build release binary
+        working-directory: gui
+        run: cargo build --release
+
+      - name: Package asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp gui/target/release/ytdl-gui.exe dist/YTDL-GUI-Windows-x86_64.exe
+          (cd dist && sha256sum "YTDL-GUI-Windows-x86_64.exe" > "YTDL-GUI-Windows-x86_64.sha256")
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YTDL-GUI-Windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: Publish release and page
-    needs: [prepare, build, android]
+    needs: [prepare, build, android, gui]
     runs-on: ubuntu-latest
     outputs:
       pages: ${{ steps.pages.outputs.enabled }}

@@ -7,6 +7,7 @@ slint::include_modules!();
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::thread;
 use std::time::Duration;
 
 use ytdl_tui::{engine, formats, history, prefs, queue};
@@ -83,6 +84,11 @@ fn snapshot(tracks: &queue::Queue) -> (Vec<JobRow>, f32, usize) {
     (rows, furthest / 100.0, running)
 }
 
+fn state_at(tracks: &queue::Queue, index: usize) -> Option<queue::JobState> {
+    let state = tracks.lock().ok()?;
+    state.jobs.get(index).map(|job| job.state)
+}
+
 fn find(tracks: &queue::Queue, want: impl Fn(queue::JobState) -> bool) -> Option<usize> {
     let state = tracks.lock().ok()?;
     state.jobs.iter().position(|job| want(job.state))
@@ -150,24 +156,52 @@ fn main() -> Result<(), slint::PlatformError> {
     let folder = folder_for(&settings);
     ui.set_folder(folder.display().to_string().into());
 
-    let ytdlp = engine::ensure_ytdlp_exists();
-    engine::ensure_ffmpeg();
     let tracks = queue::new_queue(settings.workers);
-    queue::start_supervisor(tracks.clone(), ytdlp);
+    // Resolving the tools can download yt-dlp, which takes a while on a fresh
+    // machine: do it off the UI thread so the window is up straight away. Jobs
+    // queued meanwhile simply wait for the supervisor to start.
+    {
+        let tracks = tracks.clone();
+        thread::spawn(move || {
+            let ytdlp = engine::ensure_ytdlp_exists();
+            engine::ensure_ffmpeg();
+            queue::start_supervisor(tracks, ytdlp);
+        });
+    }
 
     let selected = Rc::new(RefCell::new(usize::MAX));
     let recorded = Rc::new(RefCell::new(Vec::new()));
 
     {
         let weak = ui.as_weak();
+        ui.on_folder_changed(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let dir = ui.get_folder().to_string();
+            let mut latest = prefs::load();
+            if latest.default_dir != dir {
+                latest.default_dir = dir.clone();
+                prefs::save(&latest);
+                ui.set_note(format!("New downloads start in {dir}").into());
+            }
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
         let tracks = tracks.clone();
-        let folder = folder.clone();
         ui.on_download(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
             let link = ui.get_link().to_string().trim().to_string();
             if link.is_empty() {
+                return;
+            }
+            let folder = PathBuf::from(ui.get_folder().to_string());
+            if let Err(err) = std::fs::create_dir_all(&folder) {
+                ui.set_note(format!("Cannot use {}: {err}", folder.display()).into());
                 return;
             }
             let picked = choice(ui.get_quality_index());
@@ -188,7 +222,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }],
             );
             ui.set_link("".into());
-            ui.set_status(format!("Queued · {}", plan.summary(&picked)).into());
+            ui.set_note(format!("Queued · {}", plan.summary(&picked)).into());
         });
     }
 
@@ -206,12 +240,14 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 Some(picked)
             };
-            match target {
-                Some(index) => {
+            match target.map(|index| (index, state_at(&tracks, index))) {
+                Some((index, Some(state))) if !state.is_terminal() => {
                     queue::cancel(&tracks, index);
-                    ui.set_status("Canceled".into());
+                    ui.set_note("Canceling".into());
                 }
-                None => ui.set_status("Nothing is running".into()),
+                Some((_, Some(_))) => ui.set_note("That job already finished".into()),
+                Some((_, None)) => ui.set_note("No such job".into()),
+                None => ui.set_note("Nothing is running".into()),
             }
         });
     }
@@ -230,12 +266,14 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 Some(picked)
             };
-            match target {
-                Some(index) => {
+            match target.map(|index| (index, state_at(&tracks, index))) {
+                Some((index, Some(state))) if state.is_terminal() => {
                     queue::retry(&tracks, index);
-                    ui.set_status("Queued again".into());
+                    ui.set_note("Queued again".into());
                 }
-                None => ui.set_status("Nothing to retry".into()),
+                Some((_, Some(_))) => ui.set_note("That job is still running".into()),
+                Some((_, None)) => ui.set_note("No such job".into()),
+                None => ui.set_note("Nothing to retry".into()),
             }
         });
     }
@@ -259,21 +297,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 };
                 let (rows, progress, running) = snapshot(&tracks);
                 let total = rows.len();
-                let done = find(&tracks, |state| state.is_terminal())
-                    .map(|_| ())
-                    .is_some();
                 ui.set_jobs(Rc::new(slint::VecModel::from(rows)).into());
                 ui.set_progress(progress);
                 ui.set_busy(running > 0);
-                if running > 0 || done {
-                    ui.set_status(
-                        format!(
-                            "{total} job{} · {running} running",
-                            if total == 1 { "" } else { "s" }
-                        )
-                        .into(),
-                    );
-                }
+                ui.set_status(
+                    format!(
+                        "{total} job{} · {running} running",
+                        if total == 1 { "" } else { "s" }
+                    )
+                    .into(),
+                );
                 record_finished(&tracks, &recorded);
             },
         );

@@ -706,6 +706,7 @@
         var classify = function (filename) {
           var n = filename.toLowerCase();
           if (n.endsWith('.apk')) return 'Android APK';
+          if (n.includes('gui')) return 'Desktop window (Slint)';
           if (n.includes('windows') || n.endsWith('.exe') || n.includes('win64') || n.includes('win32') || n.endsWith('.msi')) return 'Windows application';
           if (n.includes('ubuntu') || n.includes('linux') || n.endsWith('.appimage') || n.endsWith('.deb') || n.endsWith('.rpm')) return 'Linux application';
           if (n.includes('macos') || n.includes('darwin') || n.endsWith('.dmg') || n.endsWith('.pkg')) return 'macOS application';
