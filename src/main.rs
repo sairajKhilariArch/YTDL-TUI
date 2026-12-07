@@ -49,6 +49,33 @@ fn executable_dir() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
 }
 
+/// Android links against bionic instead of glibc, so the Linux builds this app
+/// downloads do not run there. Inside Termux the dependencies come from `pkg`
+/// instead, which needs no password.
+fn on_android() -> bool {
+    cfg!(target_os = "android")
+}
+
+/// Installs Termux packages. What came out is checked by the caller, so the
+/// exit status is all this reports.
+fn pkg_install(packages: &[&str]) -> bool {
+    eprintln!(
+        "Installing {} with pkg, this can take a while.",
+        packages.join(" ")
+    );
+    let mut command = Command::new("pkg");
+    command.args(["install", "-y"]);
+    for package in packages {
+        command.arg(package);
+    }
+    command
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 fn runs(path: &Path) -> bool {
     Command::new(path)
         .arg("--version")
@@ -277,10 +304,24 @@ fn download_ytdlp(install_path: &Path) -> Option<PathBuf> {
     runs(install_path).then(|| install_path.to_path_buf())
 }
 
+/// Android has no glibc, so the published builds cannot run there; Termux's
+/// package is the copy to use, installed on the first start when it is missing.
+fn android_ytdlp() -> PathBuf {
+    if let Some(found) = find_in_path("yt-dlp") {
+        return found;
+    }
+    pkg_install(&["yt-dlp"]);
+    find_in_path("yt-dlp").unwrap_or_else(|| PathBuf::from("yt-dlp"))
+}
+
 /// YouTube changes often and an outdated yt-dlp fails with HTTP 403, so the app
 /// runs its own copy and refreshes it once a day. A system copy on PATH is only
 /// used when that copy cannot be obtained.
 fn ensure_ytdlp_exists() -> PathBuf {
+    if on_android() {
+        return android_ytdlp();
+    }
+
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
     let managed = managed_ytdlp_path();
@@ -317,8 +358,15 @@ struct MissingDep {
 }
 
 /// The first of these commands that fits this platform.
-fn install_hint(windows: &'static str, macos: &'static str, linux: &'static str) -> &'static str {
-    if cfg!(target_os = "windows") {
+fn install_hint(
+    android: &'static str,
+    windows: &'static str,
+    macos: &'static str,
+    linux: &'static str,
+) -> &'static str {
+    if on_android() {
+        android
+    } else if cfg!(target_os = "windows") {
         windows
     } else if cfg!(target_os = "macos") {
         macos
@@ -336,6 +384,7 @@ fn missing_dependencies(ytdlp: &Path) -> Vec<MissingDep> {
             name: "yt-dlp",
             what: "reads links, lists videos and downloads them",
             install: install_hint(
+                "pkg install yt-dlp",
                 "winget install yt-dlp",
                 "brew install yt-dlp",
                 "sudo apt install yt-dlp   (or: pip install yt-dlp)",
@@ -347,6 +396,7 @@ fn missing_dependencies(ytdlp: &Path) -> Vec<MissingDep> {
             name: "FFmpeg",
             what: "merges video with audio, converts to MP3, embeds thumbnails, subtitles and chapters",
             install: install_hint(
+                "pkg install ffmpeg",
                 "winget install Gyan.FFmpeg",
                 "brew install ffmpeg",
                 "sudo apt install ffmpeg",
@@ -358,6 +408,7 @@ fn missing_dependencies(ytdlp: &Path) -> Vec<MissingDep> {
             name: "JavaScript runtime (optional)",
             what: "solves YouTube's player challenges; without one some formats are unavailable",
             install: install_hint(
+                "pkg install nodejs",
                 "winget install DenoLand.Deno",
                 "brew install deno",
                 "curl -fsSL https://deno.land/install.sh | sh",
@@ -507,6 +558,13 @@ fn ensure_ffmpeg() -> Option<PathBuf> {
     if let Some(found) = find_ffmpeg() {
         let _ = FFMPEG_PATH.set(Some(found.clone()));
         return Some(found);
+    }
+
+    if on_android() {
+        pkg_install(&["ffmpeg"]);
+        let found = find_ffmpeg();
+        let _ = FFMPEG_PATH.set(found.clone());
+        return found;
     }
 
     let url = ffmpeg_archive()?;

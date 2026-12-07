@@ -35,7 +35,7 @@ Installing your own build is optional; it takes precedence over nothing but is u
 | macOS | `brew install ffmpeg` |
 | Windows | `winget install Gyan.FFmpeg`, or download from <https://ffmpeg.org/download.html> and add its `bin` folder to `PATH` |
 
-macOS has no static build the app can fetch, so there it stays a manual install. Check any copy with `ffmpeg -version`.
+macOS has no static build the app can fetch, so there it stays a manual install. On Android nothing is downloaded either: the app installs Termux's package with `pkg install -y ffmpeg`. Check any copy with `ffmpeg -version`.
 
 If the download fails (offline, a blocked host, no room on disk) the app still starts and shows a **dependencies** panel listing what is missing and the command that installs it; `Enter` dismisses it and the rest of the interface works as usual.
 
@@ -71,6 +71,24 @@ Newer `yt-dlp` builds use a JavaScript runtime to solve YouTube's player challen
 ### Python 3 (Linux and macOS only)
 
 The `yt-dlp` that the app downloads on Linux and macOS is a Python zipapp, so `python3` has to exist (`sudo apt install -y python3`). The Windows `yt-dlp.exe` needs nothing extra.
+
+### Android (Termux)
+
+The app is a full-screen terminal program, so on Android it runs in [Termux](https://termux.dev). Android links against bionic rather than glibc, so the Linux binary on the releases page will not start there; build it inside Termux.
+
+```bash
+pkg install -y git
+git clone https://github.com/sairajKhilariArch/YTDL-TUI
+cd YTDL-TUI
+bash android/install.sh
+ytdl-tui
+```
+
+`android/install.sh` does the whole setup before the app is installed: `pkg install -y yt-dlp ffmpeg nodejs` covers everything the downloads need, the Rust toolchain is added if it is missing, and the finished binary is copied to `$PREFIX/bin/ytdl-tui`.
+
+On Android the app never downloads a `yt-dlp` or FFmpeg build, because the published ones need glibc. It uses the Termux packages and, if either is missing at startup, installs it for itself with `pkg install -y`. The dependencies panel then only appears when `pkg` itself fails. Update both with `pkg upgrade`.
+
+`termux-setup-storage` is needed once if you want to save into shared folders such as `/sdcard/Download`.
 
 ### Cookies (optional)
 

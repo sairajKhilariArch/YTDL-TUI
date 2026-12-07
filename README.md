@@ -97,6 +97,23 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 | Python 3 | only needed for the `yt-dlp` zipapp the app downloads on Linux and macOS |
 | Cookies (optional) | private, age-restricted or rate-limited videos: press `c` and pick your browser |
 
+### On Android
+
+Android runs this in [Termux](https://termux.dev), the terminal emulator with its own package manager. Android is not glibc-based, so the Linux builds on the releases page do not start there — build it in Termux instead:
+
+```bash
+pkg install -y git
+git clone https://github.com/sairajKhilariArch/YTDL-TUI
+cd YTDL-TUI
+bash android/install.sh
+```
+
+`android/install.sh` finishes the setup before the app is installed: it installs `yt-dlp`, FFmpeg and Node with `pkg`, adds the Rust toolchain if it is missing, builds the app and puts it at `$PREFIX/bin/ytdl-tui`. Nothing is left to install later, and `pkg upgrade` keeps those packages current. If one disappears, the next start installs it again with `pkg` — no download of a desktop build is attempted.
+
+```bash
+ytdl-tui
+```
+
 Step-by-step setup and fixes: **[USAGE.md](USAGE.md)**.
 
 ## Keys at a glance
