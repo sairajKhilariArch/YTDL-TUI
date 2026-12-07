@@ -9,9 +9,8 @@ description = "YTDL-TUI's downloader as a native Android app (Rust only, no Java
 name = "ytdl_droid"
 crate-type = ["cdylib", "lib"]
 
-[[bin]]
-name = "ytdl-droid-desktop"
-path = "src/main.rs"
+# The desktop runner is an example on purpose: a [[bin]] target makes cargo-apk2
+# resolve the package to that bin and then panic looking for the cdylib.
 
 [dependencies]
 eframe = { version = "0.33", default-features = false, features = [
@@ -30,7 +29,7 @@ log = "0.4"
 
 [package.metadata.android]
 package = "app.ytdl_tui.android"
-label = "YTDL"
+apk_name = "YTDL-TUI-Android-arm64"
 build_targets = ["aarch64-linux-android"]
 # Every bundled executable lives here as lib<name>bin.so: Android only lets an
 # app execute binaries from its native library directory, never from its data
@@ -39,8 +38,19 @@ runtime_libs = "libs"
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
+target_sdk_version = 35
 
 [package.metadata.android.application]
+label = "YTDL"
 # Required: without it the native libraries stay compressed inside the APK and
 # nothing can be executed from them.
 extract_native_libs = true
+
+# The launcher entry: NativeActivity loads the cdylib, and cargo-apk2 fills in
+# the android.app.lib_name metadata that points at it.
+[[package.metadata.android.application.activity]]
+name = "android.app.NativeActivity"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.LAUNCHER"]

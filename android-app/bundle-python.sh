@@ -122,13 +122,24 @@ chmod 755 "$OUT/libpython3bin.so"
 echo "    $(basename "$interp") -> $OUT/libpython3bin.so"
 
 echo "==> Packing the Python tree"
-archive="$PWD/$OUT/libpythonbundle.so"
-rm -f "$archive"
+zipped="$PWD/$WORK/python.zip"
+rm -f "$zipped"
 if command -v zip >/dev/null 2>&1; then
-  (cd "$STAGE" && zip -r -q -9 "$archive" data)
+  (cd "$STAGE" && zip -r -q -9 "$zipped" data)
 else
-  (cd "$STAGE" && 7z a -tzip -mx=9 "$archive" data >/dev/null)
+  (cd "$STAGE" && 7z a -tzip -mx=9 "$zipped" data >/dev/null)
 fi
+
+# cargo-apk2 runs readelf over every *.so in runtime_libs and stops at the first
+# file that is not an ELF, so the archive is appended to a copy of the
+# interpreter instead of shipped on its own. The result is still a valid ELF
+# (readelf and the loader only read what comes before the trailing data) and a
+# zip reader finds the archive at its shifted offset, like a self-extracting
+# archive.
+archive="$PWD/$OUT/libpythonbundle.so"
+cp "$PWD/$OUT/libpython3bin.so" "$archive"
+cat "$zipped" >> "$archive"
+rm -f "$zipped"
 
 echo
 du -sh "$OUT"/* 2>/dev/null || ls -lh "$OUT"

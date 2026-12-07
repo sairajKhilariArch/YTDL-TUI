@@ -122,9 +122,83 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  android:
+    name: Build Android-arm64
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install the NDK, build tools and platform
+        run: |
+          set -euo pipefail
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install cargo-apk2
+        run: cargo install cargo-apk2 --locked
+
+      - name: Bundle FFmpeg
+        run: bash android-app/bundle-deps.sh
+
+      - name: Bundle Python and yt-dlp
+        run: bash android-app/bundle-python.sh
+
+      - name: Prepare the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/release.jks"
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+            password="$KEYSTORE_PASSWORD"
+          else
+            password="$(openssl rand -hex 16)"
+            keytool -genkeypair -keystore "$keystore" -alias ytdl -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=YTDL-TUI, O=YTDL-TUI, C=US" \
+              -storepass "$password" -keypass "$password"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set, so this APK is signed with a throwaway key. Installing over an earlier build then needs an uninstall first; set the secret (and ANDROID_KEYSTORE_PASSWORD) to keep one signing identity."
+          fi
+          echo "CARGO_APK_RELEASE_KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$password" >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        working-directory: android-app
+        run: cargo apk2 build --release --lib
+
+      - name: Package asset
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          apk="$(find android-app/target -path '*release/apk/*.apk' | head -n 1)"
+          if [ -z "$apk" ]; then
+            echo "no apk was produced" >&2
+            find android-app/target -name '*.apk' >&2 || true
+            exit 1
+          fi
+          cp "$apk" "dist/YTDL-TUI-Android-arm64.apk"
+          (cd dist && sha256sum "YTDL-TUI-Android-arm64.apk" > "YTDL-TUI-Android-arm64.sha256")
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YTDL-TUI-Android-arm64
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: Publish release and page
-    needs: [prepare, build]
+    needs: [prepare, build, android]
     runs-on: ubuntu-latest
     outputs:
       pages: ${{ steps.pages.outputs.enabled }}
