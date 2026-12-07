@@ -183,12 +183,11 @@ fn js_runtime_args() -> &'static Vec<String> {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
     ARGS.get_or_init(|| {
         let mut args: Vec<String> = Vec::new();
-        if ytdlp_supports_js_runtimes() {
-            if let Some((name, path)) = js_runtime() {
+        if ytdlp_supports_js_runtimes()
+            && let Some((name, path)) = js_runtime() {
                 args.push("--js-runtimes".to_string());
                 args.push(format!("{}:{}", name, path.display()));
             }
-        }
         args
     })
 }
@@ -197,12 +196,11 @@ fn js_runtime_args() -> &'static Vec<String> {
 /// the same way. `choice` indexes `COOKIE_BROWSERS`.
 fn yt_dlp_extras(choice: usize) -> Vec<String> {
     let mut args = js_runtime_args().clone();
-    if let Some(path) = ffmpeg_location() {
-        if path.is_absolute() {
+    if let Some(path) = ffmpeg_location()
+        && path.is_absolute() {
             args.push("--ffmpeg-location".to_string());
             args.push(path.display().to_string());
         }
-    }
     if let Some(browser) = COOKIE_BROWSERS.get(choice).copied().flatten() {
         args.push("--cookies-from-browser".to_string());
         args.push(browser.to_string());
@@ -293,15 +291,23 @@ fn download_ytdlp(install_path: &Path) -> Option<PathBuf> {
     if let Some(parent) = install_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    File::create(install_path).ok()?.write_all(&bytes).ok()?;
+    // Staged beside the target and moved into place only once it runs, so a
+    // truncated download never replaces a working copy.
+    let staged = install_path.with_extension("new");
+    File::create(&staged).ok()?.write_all(&bytes).ok()?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(install_path, fs::Permissions::from_mode(0o755));
+        let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
     }
 
-    runs(install_path).then(|| install_path.to_path_buf())
+    if !runs(&staged) {
+        let _ = fs::remove_file(&staged);
+        return None;
+    }
+    fs::rename(&staged, install_path).ok()?;
+    Some(install_path.to_path_buf())
 }
 
 /// Android has no glibc, so the published builds cannot run there; Termux's
@@ -589,13 +595,11 @@ fn ensure_ffmpeg() -> Option<PathBuf> {
                 make_runnable(&target);
             }
         }
-        if wrote {
-            if let Some(found) = find_file(&work, ffprobe_binary(), 4) {
-                if fs::copy(&found, &probe).is_ok() {
+        if wrote
+            && let Some(found) = find_file(&work, ffprobe_binary(), 4)
+                && fs::copy(&found, &probe).is_ok() {
                     make_runnable(&probe);
                 }
-            }
-        }
     }
     let _ = fs::remove_dir_all(&work);
 
@@ -738,7 +742,6 @@ enum Action {
 
 #[derive(Clone, Debug)]
 struct VideoItem {
-    id: String,
     title: String,
     uploader: String,
     duration: String,
@@ -854,9 +857,12 @@ struct App {
     monitor_input: String,
     monitor_note: String,
     monitor_checking: Arc<AtomicBool>,
-    monitor_result: Arc<Mutex<Option<(usize, String, Result<Vec<watch::Item>, String>)>>>,
+    monitor_result: Arc<Mutex<Option<FeedCheck>>>,
     lifetime: stats::Lifetime,
 }
+
+/// What a finished feed check reported, and the link it belongs to.
+type FeedCheck = (String, Result<Vec<watch::Item>, String>);
 
 impl App {
     fn new() -> Self {
@@ -961,11 +967,10 @@ impl App {
         self.dir_entries.clear();
         if let Ok(entries) = fs::read_dir(&self.current_dir) {
             for entry in entries.flatten() {
-                if let Ok(ft) = entry.file_type() {
-                    if ft.is_dir() {
+                if let Ok(ft) = entry.file_type()
+                    && ft.is_dir() {
                         self.dir_entries.push(entry.path());
                     }
-                }
             }
         }
         self.dir_entries.sort();
@@ -1041,6 +1046,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", note);
     }
     let missing = missing_dependencies(&ytdlp_path);
+
+    // The alternate screen and raw mode outlive a panic otherwise, leaving the
+    // terminal with no echo and no cursor.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        default_hook(info);
+    }));
+
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
@@ -1080,7 +1095,7 @@ fn run_app<B: ratatui::backend::Backend>(
             let event = event::read()?;
 
             if let Event::Mouse(mouse) = &event {
-                handle_mouse(app, mouse.clone());
+                handle_mouse(app, *mouse);
                 if app.should_quit {
                     return Ok(());
                 }
@@ -1111,14 +1126,12 @@ fn run_app<B: ratatui::backend::Backend>(
 
                 // Panels open from any screen except the ones that take
                 // typed text, where the letter belongs to the field.
-                if key.modifiers.is_empty() && app.shortcuts_allowed() {
-                    if let KeyCode::Char(c) = key.code {
-                        if let Some(shortcut) = app.prefs.shortcuts.action_for(c) {
+                if key.modifiers.is_empty() && app.shortcuts_allowed()
+                    && let KeyCode::Char(c) = key.code
+                        && let Some(shortcut) = app.prefs.shortcuts.action_for(c) {
                             open_shortcut(app, shortcut);
                             continue;
                         }
-                    }
-                }
 
                 if key.modifiers.contains(event::KeyModifiers::CONTROL)
                     && key.code == KeyCode::Char('r')
@@ -1217,14 +1230,13 @@ fn run_app<B: ratatui::backend::Backend>(
                         }
                         AppState::SelectVideos => match c {
                             ' ' => {
-                                if let Ok(mut videos) = app.fetched_videos.lock() {
-                                    if !videos.is_empty() {
+                                if let Ok(mut videos) = app.fetched_videos.lock()
+                                    && !videos.is_empty() {
                                         let idx = app.video_selected_index;
                                         if idx < videos.len() {
                                             videos[idx].selected = !videos[idx].selected;
                                         }
                                     }
-                                }
                             }
                             'a' | 'A' => {
                                 if let Ok(mut videos) = app.fetched_videos.lock() {
@@ -1283,13 +1295,12 @@ fn run_app<B: ratatui::backend::Backend>(
                         _ => {}
                     },
                     KeyCode::Left => {
-                        if app.state == AppState::SelectDirectory {
-                            if let Some(parent) = app.current_dir.parent().map(|p| p.to_path_buf())
+                        if app.state == AppState::SelectDirectory
+                            && let Some(parent) = app.current_dir.parent().map(|p| p.to_path_buf())
                             {
                                 app.current_dir = parent;
                                 app.refresh_directory();
                             }
-                        }
                     }
                     KeyCode::Right => {
                         if app.state == AppState::SelectDirectory && !app.dir_entries.is_empty() {
@@ -1540,21 +1551,6 @@ fn apply_container_choice(app: &mut App) {
         .unwrap_or(0);
 }
 
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{} {}", bytes, UNITS[unit])
-    } else {
-        format!("{:.1} {}", value, UNITS[unit])
-    }
-}
-
 /// Asks yt-dlp how large the chosen format would be, without downloading it.
 fn yt_dlp_estimate(ytdlp: &Path, url: &str, format: &str, cookies: usize) -> Option<u64> {
     let output = Command::new(ytdlp)
@@ -1692,12 +1688,11 @@ fn start_estimate(app: &mut App) {
     thread::spawn(move || {
         for (index, video) in videos.iter().enumerate() {
             let bytes = yt_dlp_estimate(&ytdlp, &video.url, &plan.format, cookies);
-            if let Ok(mut guard) = estimates.lock() {
-                if let Some(slot) = guard.get_mut(index) {
+            if let Ok(mut guard) = estimates.lock()
+                && let Some(slot) = guard.get_mut(index) {
                     slot.bytes = bytes;
                     slot.done = true;
                 }
-            }
         }
     });
 
@@ -1845,23 +1840,25 @@ fn record_finished_jobs(app: &mut App) {
             {
                 continue;
             }
-            let entry = history::new_entry(
-                job.spec.title.clone(),
-                job.spec.url.clone(),
-                job.spec.dir.display().to_string(),
-                job.spec.template.clone(),
-                job.spec.format.clone(),
-                job.spec.bitrate.clone(),
-                job.spec.container.clone(),
-                job.spec.audio_format.clone(),
-                job.spec.extras,
-                job.state == queue::JobState::Done,
-                job.output
+            let entry = history::Entry {
+                title: job.spec.title.clone(),
+                url: job.spec.url.clone(),
+                dir: job.spec.dir.display().to_string(),
+                template: job.spec.template.clone(),
+                format: job.spec.format.clone(),
+                bitrate: job.spec.bitrate.clone(),
+                container: job.spec.container.clone(),
+                audio_format: job.spec.audio_format.clone(),
+                extras: job.spec.extras,
+                ok: job.state == queue::JobState::Done,
+                path: job
+                    .output
                     .as_ref()
                     .map(|path| path.display().to_string())
                     .unwrap_or_default(),
-                job.error.clone(),
-            );
+                error: job.error.clone(),
+                when: history::now(),
+            };
             fresh.push((job.id, job.state, entry));
         }
     }
@@ -2128,11 +2125,10 @@ fn run_action(app: &mut App, action: Action) {
                 }
             }
             AppState::SelectVideos => {
-                if let Ok(mut videos) = app.fetched_videos.lock() {
-                    if let Some(video) = videos.get_mut(index) {
+                if let Ok(mut videos) = app.fetched_videos.lock()
+                    && let Some(video) = videos.get_mut(index) {
                         video.selected = !video.selected;
                     }
-                }
                 app.video_selected_index = index;
             }
             AppState::Prefs => {
@@ -2285,7 +2281,6 @@ fn start_fetch_metadata_thread(app: &mut App) {
                             };
 
                             items.push(VideoItem {
-                                id,
                                 title,
                                 uploader,
                                 duration,
@@ -2981,22 +2976,23 @@ fn render_rows(
     } else {
         let sel = selected.unwrap_or(0);
         let (start, end) = window(sel, total, (inner.height as usize).max(1));
-        for index in start..end {
+        for (offset, row) in rows[start..end].iter().enumerate() {
+            let index = start + offset;
             let is_selected = selected == Some(index);
             let row_rect = Rect {
                 x: inner.x,
-                y: inner.y + (index - start) as u16,
+                y: inner.y + offset as u16,
                 width: inner.width,
                 height: 1,
             };
             ui.add(row_rect, Action::Row(index));
 
-            let mut spans: Vec<Span> = Vec::with_capacity(rows[index].spans.len() + 1);
+            let mut spans: Vec<Span> = Vec::with_capacity(row.spans.len() + 1);
             spans.push(Span::styled(
                 if is_selected { "▸ " } else { "  " },
                 Style::default().fg(accent()),
             ));
-            spans.extend(rows[index].spans.iter().cloned());
+            spans.extend(row.spans.iter().cloned());
 
             let mut item = ListItem::new(Line::from(spans));
             if is_selected {
@@ -3552,7 +3548,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     } else if let Some(bytes) = estimate.bytes {
                         total += bytes;
                         known = true;
-                        format!("~{}", human_size(bytes))
+                        format!("~{}", stats::size_text(bytes))
                     } else {
                         "size unknown".to_string()
                     };
@@ -3565,11 +3561,11 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     if pending > 0 {
                         format!(
                             "known so far ~{} · {} still asking",
-                            human_size(total),
+                            stats::size_text(total),
                             pending
                         )
                     } else {
-                        format!("total ~{}", human_size(total))
+                        format!("total ~{}", stats::size_text(total))
                     }
                 } else if pending > 0 {
                     "measuring...".to_string()
@@ -3788,7 +3784,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 })
                 .collect();
             let total = prefs::Shortcut::ALL.len();
-            let selected = Some(app.shortcut_selected.min(total - 1));
+            let selected = app.shortcut_selected.min(total - 1);
             let parts = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Min(4), Constraint::Length(3)])
@@ -3802,9 +3798,9 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 f,
                 parts[0],
                 title,
-                Some(format!("{}/{}", selected.unwrap_or(0) + 1, total)),
+                Some(format!("{}/{}", selected + 1, total)),
                 rows,
-                selected,
+                Some(selected),
                 &mut ui_hits,
             );
             let note = if app.prefs_note.is_empty() {
@@ -4122,13 +4118,12 @@ fn bind_shortcut(app: &mut App, key: char) {
     let Some(action) = prefs::Shortcut::ALL.get(app.shortcut_selected).copied() else {
         return;
     };
-    if let Some(owner) = app.prefs.shortcuts.action_for(key) {
-        if owner != action {
+    if let Some(owner) = app.prefs.shortcuts.action_for(key)
+        && owner != action {
             app.prefs_note = format!("{} already opens {}", key, owner.label());
             app.capturing_shortcut = false;
             return;
         }
-    }
     app.prefs.shortcuts.set(action, key);
     prefs::save(&app.prefs);
     app.prefs_note = format!("{} now opens {}", key, action.label());
@@ -4551,7 +4546,7 @@ fn check_feed(app: &mut App, index: usize) {
     thread::spawn(move || {
         let listed = watch::list_items(&url, &ytdlp, cookies);
         if let Ok(mut slot) = result.lock() {
-            *slot = Some((index, link, listed));
+            *slot = Some((link, listed));
         }
         checking.store(false, Ordering::Relaxed);
     });
@@ -4564,7 +4559,7 @@ fn poll_monitor(app: &mut App) {
         .lock()
         .ok()
         .and_then(|mut slot| slot.take());
-    let Some((_index, link, listed)) = finished else {
+    let Some((link, listed)) = finished else {
         return;
     };
 
@@ -4652,11 +4647,10 @@ fn monitor_toggle(app: &mut App) {
     }
     let feed_index = app.monitor_selected;
     let cursor = app.monitor_pending_selected;
-    if let Some(feed) = app.feeds.get_mut(feed_index) {
-        if let Some(video) = feed.pending.get_mut(cursor) {
+    if let Some(feed) = app.feeds.get_mut(feed_index)
+        && let Some(video) = feed.pending.get_mut(cursor) {
             video.selected = !video.selected;
         }
-    }
 }
 
 fn monitor_forget(app: &mut App) {
@@ -4674,13 +4668,12 @@ fn monitor_forget(app: &mut App) {
     let feed_index = app.monitor_selected;
     let cursor = app.monitor_pending_selected;
     let mut removed = None;
-    if let Some(feed) = app.feeds.get_mut(feed_index) {
-        if cursor < feed.pending.len() {
+    if let Some(feed) = app.feeds.get_mut(feed_index)
+        && cursor < feed.pending.len() {
             let video = feed.pending.remove(cursor);
             app.monitor_pending_selected = cursor.min(feed.pending.len().saturating_sub(1));
             removed = Some(video.title);
         }
-    }
     if let Some(title) = removed {
         watch::save(&app.feeds);
         app.monitor_note = format!("Forgot \"{}\"", title);

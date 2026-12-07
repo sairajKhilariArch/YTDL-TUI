@@ -61,7 +61,7 @@ impl Feed {
     pub fn absorb(&mut self, items: Vec<Item>) -> usize {
         let mut found = 0;
         for item in items {
-            if self.seen.iter().any(|seen| *seen == item.id) {
+            if self.seen.contains(&item.id) {
                 continue;
             }
             self.seen.push(item.id.clone());
@@ -114,13 +114,7 @@ pub fn load() -> Vec<Feed> {
 }
 
 pub fn save(feeds: &[Feed]) {
-    let file = path();
-    if let Some(parent) = file.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(feeds) {
-        let _ = fs::write(&file, text);
-    }
+    history::write_json(&path(), feeds);
 }
 
 /// A readable name for a feed: the last piece of the link, without the @.

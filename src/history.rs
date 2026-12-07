@@ -3,7 +3,7 @@
 //! the downloaded file.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -58,42 +58,11 @@ impl Entry {
     }
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0)
-}
-
-pub fn new_entry(
-    title: String,
-    url: String,
-    dir: String,
-    template: String,
-    format: String,
-    bitrate: String,
-    container: String,
-    audio_format: String,
-    extras: usize,
-    ok: bool,
-    path: String,
-    error: String,
-) -> Entry {
-    Entry {
-        title,
-        url,
-        dir,
-        template,
-        format,
-        bitrate,
-        container,
-        audio_format,
-        extras,
-        ok,
-        path,
-        error,
-        when: now(),
-    }
 }
 
 /// `~/.local/share/ytdl-tui/history.json` on Linux, the roaming profile on
@@ -103,11 +72,10 @@ pub(crate) fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(dir).join("ytdl-tui");
     }
-    if cfg!(windows) {
-        if let Some(dir) = std::env::var_os("APPDATA") {
+    if cfg!(windows)
+        && let Some(dir) = std::env::var_os("APPDATA") {
             return PathBuf::from(dir).join("YTDL-TUI");
         }
-    }
     if let Some(home) = std::env::var_os("HOME") {
         return PathBuf::from(home)
             .join(".local")
@@ -129,13 +97,22 @@ pub fn load() -> Vec<Entry> {
 }
 
 pub fn save(entries: &[Entry]) {
-    let file = path();
+    let start = entries.len().saturating_sub(LIMIT);
+    write_json(&path(), &entries[start..]);
+}
+
+/// Writes JSON beside the target and renames it into place, so an interrupted
+/// run can never leave a half-written file behind.
+pub(crate) fn write_json<T: Serialize + ?Sized>(file: &Path, value: &T) {
     if let Some(parent) = file.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let start = entries.len().saturating_sub(LIMIT);
-    if let Ok(text) = serde_json::to_string_pretty(&entries[start..]) {
-        let _ = fs::write(&file, text);
+    let Ok(text) = serde_json::to_string_pretty(value) else {
+        return;
+    };
+    let staged = file.with_extension("json.new");
+    if fs::write(&staged, text).is_ok() && fs::rename(&staged, file).is_err() {
+        let _ = fs::remove_file(&staged);
     }
 }
 

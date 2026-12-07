@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What to download. The same ladder the desktop app uses: the best video plus
 /// the best audio, falling back to a single file when the two cannot be merged.
@@ -205,11 +206,10 @@ impl Download {
                     Stream::Err(err) => Box::new(BufReader::new(err)),
                 };
                 for line in reader.lines().map_while(Result::ok) {
-                    if let Some(value) = percent_of(&line) {
-                        if let Ok(mut slot) = percent.lock() {
+                    if let Some(value) = percent_of(&line)
+                        && let Ok(mut slot) = percent.lock() {
                             *slot = Some(value);
                         }
-                    }
                     if let Ok(mut store) = lines.lock() {
                         store.push(line);
                         // A long download should not grow without bound.
@@ -225,14 +225,31 @@ impl Download {
         let waiter = Arc::clone(&child_slot);
         let result = Arc::clone(&outcome);
         std::thread::spawn(move || {
-            let mut guard = waiter.lock().unwrap_or_else(|e| e.into_inner());
-            let status = guard.as_mut().map(|child| child.wait());
-            *guard = None;
+            // The lock is held only for each poll: `cancel` needs it to kill the
+            // process, so waiting under it would freeze the button.
+            let status = loop {
+                let mut guard = waiter.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(child) = guard.as_mut() else {
+                    break Err("yt-dlp is no longer running".to_string());
+                };
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        *guard = None;
+                        break Ok(status);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        *guard = None;
+                        break Err(format!("could not wait for yt-dlp: {error}"));
+                    }
+                }
+                drop(guard);
+                std::thread::sleep(Duration::from_millis(150));
+            };
             let outcome = match status {
-                Some(Ok(status)) if status.success() => Ok(()),
-                Some(Ok(status)) => Err(format!("yt-dlp exited with {status}")),
-                Some(Err(error)) => Err(format!("could not wait for yt-dlp: {error}")),
-                None => Err("yt-dlp was not running".into()),
+                Ok(status) if status.success() => Ok(()),
+                Ok(status) => Err(format!("yt-dlp exited with {status}")),
+                Err(error) => Err(error),
             };
             if let Ok(mut slot) = result.lock() {
                 *slot = Some(outcome);
@@ -248,11 +265,10 @@ impl Download {
     }
 
     pub fn cancel(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(child) = guard.as_mut() {
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(child) = guard.as_mut() {
                 let _ = child.kill();
             }
-        }
     }
 
     pub fn running(&self) -> bool {

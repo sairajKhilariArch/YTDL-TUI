@@ -205,6 +205,7 @@ impl Shortcuts {
 /// have to be rebuilt step by step.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Profile {
     pub name: String,
     pub container: usize,
@@ -216,20 +217,6 @@ pub struct Profile {
     pub prefix: usize,
 }
 
-impl Default for Profile {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            container: 0,
-            quality: 0,
-            vcodec: 0,
-            acodec: 0,
-            extras: 0,
-            folder_structure: 0,
-            prefix: 0,
-        }
-    }
-}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -279,13 +266,7 @@ pub fn load() -> Prefs {
 }
 
 pub fn save(prefs: &Prefs) {
-    let file = path();
-    if let Some(parent) = file.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(prefs) {
-        let _ = fs::write(&file, text);
-    }
+    history::write_json(&path(), prefs);
 }
 
 #[cfg(test)]

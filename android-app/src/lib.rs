@@ -24,21 +24,18 @@ const PREFIX_IN_BUNDLE: &str = "data/data/com.termux/files/usr";
 /// The directory the APK's native libraries were extracted into. Android only
 /// permits executing binaries from there.
 pub fn binary_dir() -> Option<PathBuf> {
-    if let Some(paths) = std::env::var_os("LD_LIBRARY_PATH") {
-        for dir in std::env::split_paths(&paths) {
-            if dir.join(PYTHON_INTERPRETER).is_file() || dir.join(FFMPEG_LIB).is_file() {
-                return Some(dir);
-            }
+    let bundled = |dir: &Path| {
+        dir.join(PYTHON_INTERPRETER).is_file() || dir.join(FFMPEG_LIB).is_file()
+    };
+    if let Some(paths) = std::env::var_os("LD_LIBRARY_PATH")
+        && let Some(dir) = std::env::split_paths(&paths).find(|dir| bundled(dir)) {
+            return Some(dir);
         }
-    }
     // A desktop run uses the same layout beside the executable.
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for candidate in [dir.clone(), dir.join("libs/arm64-v8a"), dir.join("libs")] {
-        if candidate.join(PYTHON_INTERPRETER).is_file() || candidate.join(FFMPEG_LIB).is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    [dir.clone(), dir.join("libs/arm64-v8a"), dir.join("libs")]
+        .into_iter()
+        .find(|candidate| bundled(candidate))
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -54,11 +51,10 @@ pub fn engine(data_dir: &Path) -> Result<Engine, String> {
     let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
     // A desktop run uses whatever yt-dlp the machine has; the Android layout is
     // ARM and cannot execute there.
-    if !cfg!(target_os = "android") {
-        if let Some(binary) = find_on_path(name) {
+    if !cfg!(target_os = "android")
+        && let Some(binary) = find_on_path(name) {
             return Ok(Engine::System(binary));
         }
-    }
     if let Some(dir) = binary_dir() {
         let interpreter = dir.join(PYTHON_INTERPRETER);
         if interpreter.is_file() {
@@ -66,8 +62,7 @@ pub fn engine(data_dir: &Path) -> Result<Engine, String> {
             let home = root.join(PREFIX_IN_BUNDLE);
             let script = home.join("yt-dlp");
             if !script.is_file() {
-                let archive = dir.join(PYTHON_BUNDLE);
-                unpack(&archive, &root)?;
+                unpack_bundle(&dir.join(PYTHON_BUNDLE), &root)?;
             }
             return Ok(Engine::Bundled {
                 interpreter,
@@ -80,6 +75,16 @@ pub fn engine(data_dir: &Path) -> Result<Engine, String> {
         return Ok(Engine::System(binary));
     }
     Err("no yt-dlp: the APK has no Python bundle and none is on PATH".into())
+}
+
+/// Unpacks the archive into a staging folder and renames it into place, so a
+/// first start that is killed halfway leaves nothing that looks complete.
+fn unpack_bundle(archive: &Path, root: &Path) -> Result<(), String> {
+    let staging = root.with_extension("unpacking");
+    let _ = std::fs::remove_dir_all(&staging);
+    unpack(archive, &staging)?;
+    let _ = std::fs::remove_dir_all(root);
+    std::fs::rename(&staging, root).map_err(|error| format!("{}: {error}", root.display()))
 }
 
 /// Unpacks the Python archive. Paths inside it are checked by `enclosed_name`,
@@ -247,11 +252,10 @@ impl eframe::App for YtdlApp {
             if ui.add_enabled(ready, egui::Button::new("Download")).clicked() {
                 self.start();
             }
-            if busy && ui.button("Cancel").clicked() {
-                if let Some(download) = &self.download {
+            if busy && ui.button("Cancel").clicked()
+                && let Some(download) = &self.download {
                     download.cancel();
                 }
-            }
 
             if let Some(download) = &self.download {
                 ui.add_space(10.0);

@@ -45,6 +45,7 @@ impl JobState {
 }
 
 /// Everything one job needs; captured when the item is queued.
+#[derive(Clone)]
 pub struct JobSpec {
     pub title: String,
     pub url: String,
@@ -89,11 +90,10 @@ impl Job {
         if let Some(path) = &self.output {
             return path.display().to_string();
         }
-        if let Ok(log) = self.log.lock() {
-            if let Some(line) = log.iter().rev().find(|line| line.starts_with("[download]")) {
+        if let Ok(log) = self.log.lock()
+            && let Some(line) = log.iter().rev().find(|line| line.starts_with("[download]")) {
                 return line.trim().to_string();
             }
-        }
         String::new()
     }
 }
@@ -113,11 +113,6 @@ pub fn new_queue(max_concurrent: usize) -> Queue {
         max_concurrent: max_concurrent.max(1),
         next_id: 0,
     }))
-}
-
-fn find(queue: &Queue, id: usize) -> Option<usize> {
-    let state = queue.lock().ok()?;
-    state.jobs.iter().position(|job| job.id == id)
 }
 
 fn state_of(queue: &Queue, id: usize) -> Option<JobState> {
@@ -156,21 +151,19 @@ pub fn enqueue(queue: &Queue, specs: Vec<JobSpec>) -> usize {
 /// Jobs are addressed by id, never by position: reordering the list while a
 /// job runs must not make a worker update (or kill) a different job.
 fn with_job(queue: &Queue, id: usize, change: impl FnOnce(&mut Job)) {
-    if let Ok(mut state) = queue.lock() {
-        if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
+    if let Ok(mut state) = queue.lock()
+        && let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
             change(job);
         }
-    }
 }
 
 /// Applies a change to the job on a given row. The screens address jobs by
 /// row and the workers by id, so the two lookups must never be swapped.
 fn with_index(queue: &Queue, index: usize, change: impl FnOnce(&mut Job)) {
-    if let Ok(mut state) = queue.lock() {
-        if let Some(job) = state.jobs.get_mut(index) {
+    if let Ok(mut state) = queue.lock()
+        && let Some(job) = state.jobs.get_mut(index) {
             change(job);
         }
-    }
 }
 
 /// Pauses a queued or running job. A running one is killed and keeps its
@@ -332,33 +325,16 @@ const LADDER: [Rung; 4] = [
 /// Downloads one job, walking the ladder in `LADDER`. A 429 or the bot check
 /// is answered with a pause instead of an immediate retry.
 fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
-    let index = match find(queue, id) {
-        Some(index) => index,
-        None => return,
-    };
-
     let (spec, log, progress) = {
         let state = match queue.lock() {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let job = match state.jobs.get(index) {
-            Some(job) => job,
-            None => return,
+        let Some(job) = state.jobs.iter().find(|job| job.id == id) else {
+            return;
         };
         (
-            JobSpec {
-                title: job.spec.title.clone(),
-                url: job.spec.url.clone(),
-                dir: job.spec.dir.clone(),
-                template: job.spec.template.clone(),
-                format: job.spec.format.clone(),
-                container: job.spec.container.clone(),
-                audio_format: job.spec.audio_format.clone(),
-                bitrate: job.spec.bitrate.clone(),
-                extras: job.spec.extras,
-                cookies: job.spec.cookies,
-            },
+            job.spec.clone(),
             Arc::clone(&job.log),
             Arc::clone(&job.progress),
         )
@@ -526,13 +502,11 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
                 };
                 if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
                     stop = job.state != JobState::Running;
-                    if !stop {
-                        if let Some(child) = job.child.as_mut() {
-                            if let Ok(Some(done)) = child.try_wait() {
+                    if !stop
+                        && let Some(child) = job.child.as_mut()
+                            && let Ok(Some(done)) = child.try_wait() {
                                 exit = Some(done);
                             }
-                        }
-                    }
                     if exit.is_some() {
                         job.child = None;
                     }
@@ -542,14 +516,12 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             if stop {
                 // Paused or canceled while running: end the process and leave
                 // the job in the state the user chose.
-                if let Ok(mut state) = queue.lock() {
-                    if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
-                        if let Some(mut child) = job.child.take() {
+                if let Ok(mut state) = queue.lock()
+                    && let Some(job) = state.jobs.iter_mut().find(|job| job.id == id)
+                        && let Some(mut child) = job.child.take() {
                             let _ = child.kill();
                             let _ = child.wait();
                         }
-                    }
-                }
                 return;
             }
 

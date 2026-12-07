@@ -69,13 +69,7 @@ pub fn load_lifetime() -> Lifetime {
 }
 
 pub fn save_lifetime(lifetime: &Lifetime) {
-    let file = path();
-    if let Some(parent) = file.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(lifetime) {
-        let _ = fs::write(&file, text);
-    }
+    history::write_json(&path(), lifetime);
 }
 
 /// Decodes a line such as
@@ -115,11 +109,10 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
 
 /// Stores a decoded line on the job's progress slot.
 pub fn record(progress: &Arc<Mutex<Progress>>, line: &str) {
-    if let Some(parsed) = parse_progress(line) {
-        if let Ok(mut slot) = progress.lock() {
+    if let Some(parsed) = parse_progress(line)
+        && let Ok(mut slot) = progress.lock() {
             *slot = parsed;
         }
-    }
 }
 
 /// `1.23MiB` and friends, with or without the `~` that marks an estimate.
