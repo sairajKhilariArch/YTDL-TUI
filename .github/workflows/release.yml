@@ -253,6 +253,10 @@ jobs:
   publish:
     name: Publish release and page
     needs: [prepare, build, android, gui]
+    # The desktop builds are what a release is for. An Android job that fails
+    # still shows red in the run, but must not cost the release its assets; the
+    # step below warns when the APK is missing.
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' && needs.gui.result == 'success'
     runs-on: ubuntu-latest
     outputs:
       pages: ${{ steps.pages.outputs.enabled }}
@@ -266,6 +270,14 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Note which assets arrived
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          if ! ls dist/*.apk >/dev/null 2>&1; then
+            echo "::warning::The Android job shipped no APK, so this release has no Android build."
+          fi
 
       - name: Publish the GitHub release
         env:
