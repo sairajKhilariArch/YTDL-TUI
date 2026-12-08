@@ -58,11 +58,13 @@ unpack_deb() {
     exit 1
   fi
   data="$(ls "$tmp"/data.tar.* | head -n 1)"
-  # 7z also reads the tarball, and writes symlinks as plain files, which is what
-  # a Windows checkout needs: only the real interpreter file is used.
-  if command -v 7z >/dev/null 2>&1; then
+  if [ "${OS:-}" = "Windows_NT" ] && command -v 7z >/dev/null 2>&1; then
+    # 7z also reads the tarball, and writes symlinks as plain files, which is
+    # what a Windows checkout needs: only the real interpreter file is used.
     (cd "$tmp" && 7z x -y "$(basename "$data")" >/dev/null && 7z x -y data.tar -o"$dest" >/dev/null)
   else
+    # tar everywhere else: 7z refuses to create a link that points outside the
+    # archive, and ca-certificates ships one, which makes it exit non-zero.
     tar -xf "$data" -C "$dest"
   fi
   rm -rf "$tmp"
@@ -100,6 +102,9 @@ if [ ! -d "$PREFIX/lib" ]; then
 fi
 
 echo "==> Dropping what a download never needs"
+# Some links point into packages this app does not ship (ca-certificates' own
+# copyright does), and zip gives up on a link it cannot follow.
+find "$PREFIX" -xtype l -delete 2>/dev/null || true
 rm -rf "$PREFIX/lib/python"*/test "$PREFIX/lib/python"*/idlelib "$PREFIX/lib/python"*/tkinter \
   "$PREFIX/lib/python"*/ensurepip "$PREFIX/share/man" "$PREFIX/include" 2>/dev/null || true
 find "$PREFIX" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
