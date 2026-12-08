@@ -41,8 +41,10 @@ field() {
 }
 
 unpack_deb() {
-  deb="$1"
-  # Absolute, because the archive is unpacked from inside a temporary folder.
+  # Both absolute: the archive is unpacked from inside a temporary folder.
+  # A relative path here works only on a host without 'ar', where 7z is run
+  # from the current directory; with 'ar' the cd below breaks it.
+  deb="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
   dest="$(cd "$2" && pwd)"
   tmp="$dest/.deb"
   rm -rf "$tmp"
