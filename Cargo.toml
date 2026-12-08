@@ -2,6 +2,11 @@
 name = "YTDL-TUI"
 version = "14.3.18"
 edition = "2024"
+# The GUI is a separate package on its own branch; it is not part of this one.
+exclude = ["gui", "android-app"]
+
+[lib]
+name = "ytdl_tui"
 
 [dependencies]
 ratatui = "0.26"

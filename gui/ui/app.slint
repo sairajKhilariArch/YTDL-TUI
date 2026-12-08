@@ -1,0 +1,170 @@
+// The window: a link, a quality, a folder and the queue. The Rust side owns
+// every decision; this file only draws and reports what was done.
+
+import { Button, ComboBox, LineEdit, ProgressIndicator } from "std-widgets.slint";
+
+export struct JobRow {
+    title: string,
+    state: string,
+    detail: string,
+}
+
+export component MainWindow inherits Window {
+    title: "YTDL";
+    preferred-width: 820px;
+    preferred-height: 620px;
+    background: #0e0e13;
+
+    in-out property <string> link <=> link-field.text;
+    in-out property <int> quality-index: 0;
+    in-out property <[JobRow]> jobs;
+    in-out property <string> folder;
+    in property <string> status: "No jobs";
+    // What the last button press did, so the queue line cannot hide it.
+    in property <string> note: "";
+    // 0.0 - 1.0, the furthest along of the running jobs.
+    in property <float> progress: 0;
+    in property <bool> busy: false;
+
+    callback download();
+    callback cancel();
+    callback retry();
+    callback select(int);
+    callback folder-changed();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "YTDL";
+                color: #f6f4f4;
+                font-size: 21px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "the yt-dlp engine is inside the app";
+                color: #8a8695;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            link-field := LineEdit {
+                placeholder-text: "https://www.youtube.com/watch?v=…";
+                horizontal-stretch: 1;
+            }
+            ComboBox {
+                model: ["Best available", "1080p", "720p", "480p", "Audio only (MP3)"];
+                current-index <=> root.quality-index;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: "Download";
+                enabled: !root.busy && link-field.text != "";
+                clicked => { root.download(); }
+            }
+            Button {
+                text: "Cancel";
+                enabled: root.busy;
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: "Retry";
+                clicked => { root.retry(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Folder";
+                color: #8a8695;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            folder-field := LineEdit {
+                text <=> root.folder;
+                horizontal-stretch: 1;
+                edited => { root.folder-changed(); }
+            }
+        }
+
+        ProgressIndicator { progress: root.progress; }
+
+        Text {
+            text: root.status;
+            color: #b9b4c2;
+            font-size: 12px;
+        }
+
+        Text {
+            text: root.note;
+            color: #ffc4a8;
+            font-size: 12px;
+        }
+
+        Text {
+            text: "Queue";
+            color: #8a8695;
+            font-size: 12px;
+        }
+
+        Flickable {
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                spacing: 4px;
+                if root.jobs.length == 0 : Text {
+                    text: "Nothing queued yet.";
+                    color: #6f6a79;
+                    font-size: 12px;
+                }
+                for job[index] in root.jobs : Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: #15151c;
+                    border-width: 1px;
+                    border-color: #262430;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text {
+                            text: job.title;
+                            color: #e8e5ef;
+                            font-size: 12px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: job.state;
+                            color: #ff9ba0;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: job.detail;
+                            color: #8a8695;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+
+                    TouchArea {
+                        clicked => { root.select(index); }
+                    }
+                }
+            }
+        }
+    }
+}

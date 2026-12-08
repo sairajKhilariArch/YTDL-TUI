@@ -153,7 +153,7 @@ pub fn kind_of(url: &str) -> &'static str {
 pub fn list_items(url: &str, ytdlp: &Path, cookies: usize) -> Result<Vec<Item>, String> {
     let output = Command::new(ytdlp)
         .args(["-j", "--flat-playlist", "--playlist-end", "20", "--no-warnings"])
-        .args(crate::yt_dlp_extras(cookies))
+        .args(crate::engine::yt_dlp_extras(cookies))
         .arg(url)
         .output()
         .map_err(|error| format!("could not run yt-dlp: {}", error))?;

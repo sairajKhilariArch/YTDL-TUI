@@ -2,7 +2,7 @@ name: Release & publish
 
 on:
   push:
-    branches: [main]
+    branches: [main, gui]
   workflow_dispatch:
 
 concurrency:
@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,14 +39,26 @@ jobs:
           declared=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
           git fetch --tags --force
           version="$declared"
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            IFS=. read -r major minor patch <<< "$version"
-            version="$major.$minor.$((patch + 1))"
-            echo "v$declared is already published, bumping to $version"
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+              IFS=. read -r major minor patch <<< "$version"
+              version="$major.$minor.$((patch + 1))"
+              echo "v$declared is already published, bumping to $version"
+            fi
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            # Every commit on a side branch gets its own tag, so a build from it
+            # can never collide with a version published from main.
+            short=$(git rev-parse --short=7 HEAD)
+            echo "tag=${GITHUB_REF_NAME}-v$version-$short" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "tagging this commit as ${GITHUB_REF_NAME}-v$version-$short"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Record the version in Cargo.toml
+        if: github.ref_name == 'main'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -135,12 +149,20 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - uses: android-actions/setup-android@v3
-
+      # ubuntu-latest already ships the Android SDK (ANDROID_HOME), so the
+      # pinned packages come from its own sdkmanager. android-actions/setup-android@v3
+      # is not used: it fails inside the action, asking sdkmanager for the
+      # "tools" package, which no longer exists in the SDK repository.
       - name: Install the NDK, build tools and platform
         run: |
           set -euo pipefail
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          else
+            sdkmanager="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)"
+          fi
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install cargo-apk2
@@ -150,7 +172,17 @@ jobs:
         run: bash android-app/bundle-deps.sh
 
       - name: Bundle Python and yt-dlp
-        run: bash android-app/bundle-python.sh
+        run: |
+          set -euo pipefail
+          if ! bash android-app/bundle-python.sh > bundle-python.log 2>&1; then
+            tail -n 20 bundle-python.log
+            # The job log needs repository admin rights to read; an annotation is
+            # visible to everyone, so it carries the first real error line.
+            first="$(grep -m1 -iE 'error|failed|no such|cannot|not found' bundle-python.log || true)"
+            echo "::error file=android-app/bundle-python.sh::bundle-python.sh failed: ${first:-see the step log}"
+            exit 1
+          fi
+          tail -n 5 bundle-python.log
 
       - name: Prepare the signing key
         env:
@@ -196,9 +228,45 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  gui:
+    name: Build the desktop GUI
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # No --locked: the version bump above rewrites the root package version,
+      # and gui/Cargo.lock has to follow it.
+      - name: Build release binary
+        working-directory: gui
+        run: cargo build --release
+
+      - name: Package asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp gui/target/release/ytdl-gui.exe dist/YTDL-GUI-Windows-x86_64.exe
+          (cd dist && sha256sum "YTDL-GUI-Windows-x86_64.exe" > "YTDL-GUI-Windows-x86_64.sha256")
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YTDL-GUI-Windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: Publish release and page
-    needs: [prepare, build, android]
+    needs: [prepare, build, android, gui]
+    # The desktop builds are what a release is for. An Android job that fails
+    # still shows red in the run, but must not cost the release its assets; the
+    # step below warns when the APK is missing.
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' && needs.gui.result == 'success'
     runs-on: ubuntu-latest
     outputs:
       pages: ${{ steps.pages.outputs.enabled }}
@@ -213,26 +281,40 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Note which assets arrived
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          if ! ls dist/*.apk >/dev/null 2>&1; then
+            echo "::warning::The Android job shipped no APK, so this release has no Android build."
+          fi
+
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          tag="v$VERSION"
+          tag="${TAG:-v$VERSION}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber
           else
-            gh release create "$tag" dist/* \
-              --title "YTDL-TUI $tag" \
-              --target "$(git rev-parse HEAD)" \
-              --generate-notes
+            flags=()
+            if [ "${PRERELEASE}" = "true" ]; then
+              flags+=(--prerelease --title "YTDL GUI build $tag")
+            else
+              flags+=(--title "YTDL-TUI $tag")
+            fi
+            gh release create "$tag" dist/* "${flags[@]}"               --target "$(git rev-parse HEAD)"               --generate-notes
           fi
           echo "published $tag"
 
       - name: Write the version into index.html
+        if: github.ref_name == 'main'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -255,6 +337,7 @@ jobs:
           PY
 
       - name: Commit the page update
+        if: github.ref_name == 'main'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -283,21 +366,21 @@ jobs:
           fi
 
       - name: Stage the page
-        if: steps.pages.outputs.enabled == 'true'
+        if: github.ref_name == 'main' && steps.pages.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           mkdir -p _site
           cp index.html _site/index.html
 
       - uses: actions/upload-pages-artifact@v3
-        if: steps.pages.outputs.enabled == 'true'
+        if: github.ref_name == 'main' && steps.pages.outputs.enabled == 'true'
         with:
           path: _site
 
   deploy-pages:
     name: Deploy page
     needs: publish
-    if: needs.publish.outputs.pages == 'true'
+    if: github.ref_name == 'main' && needs.publish.outputs.pages == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
