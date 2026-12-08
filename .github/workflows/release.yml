@@ -172,7 +172,17 @@ jobs:
         run: bash android-app/bundle-deps.sh
 
       - name: Bundle Python and yt-dlp
-        run: bash android-app/bundle-python.sh
+        run: |
+          set -euo pipefail
+          if ! bash android-app/bundle-python.sh > bundle-python.log 2>&1; then
+            tail -n 20 bundle-python.log
+            # The job log needs repository admin rights to read; an annotation is
+            # visible to everyone, so it carries the first real error line.
+            first="$(grep -m1 -iE 'error|failed|no such|cannot|not found' bundle-python.log || true)"
+            echo "::error file=android-app/bundle-python.sh::bundle-python.sh failed: ${first:-see the step log}"
+            exit 1
+          fi
+          tail -n 5 bundle-python.log
 
       - name: Prepare the signing key
         env:
