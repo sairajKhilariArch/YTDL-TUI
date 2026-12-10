@@ -46,10 +46,13 @@ use crossterm::{
 use ratatui::{
     Terminal,
     backend::CrosstermBackend,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
+    widgets::{
+        Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph,
+        Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
+    },
 };
 use serde::Deserialize;
 use std::{
@@ -490,9 +493,6 @@ fn run_app<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
 ) -> io::Result<()> {
-    // Last steady redraw, so the running screens rebuild at most ten
-    // times a second instead of once per poll.
-    let mut last_draw = std::time::Instant::now();
     loop {
         // Only repaint when the screen can have changed: while work is
         // running, or before the first frame. An idle screen is left
@@ -505,13 +505,10 @@ fn run_app<B: ratatui::backend::Backend>(
             .lock()
             .map(|q| q.jobs.iter().any(|j| j.state == queue::JobState::Running))
             .unwrap_or(false);
-        if app.tick == 0
-            || (active && last_draw.elapsed() >= Duration::from_millis(100))
-        {
+        if active || app.tick == 0 {
             record_finished_jobs(app);
             poll_monitor(app);
             terminal.draw(|f| ui(f, app))?;
-            last_draw = std::time::Instant::now();
         }
 
         if event::poll(Duration::from_millis(POLL_MS))? {
@@ -1948,6 +1945,7 @@ fn step_index(state: AppState) -> usize {
 fn panel(title: String) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_colour()))
         .title(Span::styled(
             format!(" {} ", title),
@@ -1973,6 +1971,7 @@ fn key_hint(label: &str, text: &str) -> Vec<Span<'static>> {
 fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits) {
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_colour()))
         .title(Line::from(vec![
             Span::styled(
@@ -2030,7 +2029,22 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits
             chips.push(Span::styled("›", Style::default().fg(border_colour())));
         }
     }
-    f.render_widget(Paragraph::new(Line::from(chips)), parts[0]);
+    let step_name = STEP_NAMES.get(current).copied().unwrap_or_default();
+    let (shown, total_steps) = (current + 1, STEP_NAMES.len());
+    let bar_lines = vec![
+        Line::from(chips),
+        Line::from(vec![
+            Span::styled(
+                format!(" step {} of {} · ", shown, total_steps),
+                Style::default().fg(muted()),
+            ),
+            Span::styled(
+                step_name.to_string(),
+                Style::default().fg(accent_soft()),
+            ),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(bar_lines), parts[0]);
 
     // The panels that open from anywhere, with the keys bound to them, so the
     // mouse can reach them as well as the keyboard.
@@ -2061,7 +2075,7 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits
     for ((key, label, action), width) in controls.iter().zip(widths.iter()) {
         let rect = Rect {
             x,
-            y: parts[1].y,
+            y: parts[1].y + 1,
             width: *width,
             height: 1,
         };
@@ -2071,11 +2085,11 @@ fn render_top_bar(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits
                 .bg(accent())
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(muted())
+            Style::default().fg(muted()).bg(chip_bg())
         };
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                format!("{} {}", key, label),
+                format!(" {} {} ", key, label),
                 style,
             ))),
             rect,
@@ -2259,10 +2273,12 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         width: area.width,
         height: 1,
     };
+    let button_row = Rect { y: area.y + 2, ..row };
 
     f.render_widget(
         Block::default()
             .borders(Borders::TOP)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_colour())),
         area,
     );
@@ -2271,13 +2287,14 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         .iter()
         .map(|(label, _)| label.chars().count() as u16 + 2)
         .collect();
-    let buttons_width: u16 = widths.iter().sum::<u16>() + buttons.len().saturating_sub(1) as u16;
-    let mut x = row.x + row.width.saturating_sub(buttons_width);
+    let buttons_width: u16 =
+        widths.iter().sum::<u16>() + buttons.len().saturating_sub(1) as u16;
+    let mut x = button_row.x + button_row.width.saturating_sub(buttons_width);
 
     for ((label, action), width) in buttons.iter().zip(widths.iter()) {
         let rect = Rect {
             x,
-            y: row.y,
+            y: button_row.y,
             width: *width,
             height: 1,
         };
@@ -2305,10 +2322,11 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
     let hints_area = Rect {
         x: row.x,
         y: row.y,
-        width: row.width.saturating_sub(buttons_width + 1),
+        width: row.width,
         height: 1,
     };
     f.render_widget(Paragraph::new(Line::from(spans)), hints_area);
+    let _ = buttons_width;
 }
 
 /// First and last visible row for a windowed list.
@@ -2321,6 +2339,34 @@ fn window(selected: usize, total: usize, height: usize) -> (usize, usize) {
     }
     let start = selected.saturating_sub(height / 2).min(total - height);
     (start, start + height)
+}
+
+/// One short progress string for a job row: a filled bar when yt-dlp has
+/// reported a percentage, otherwise the plain summary (error, file path,
+/// or the last download line).
+fn progress_text(job: &queue::Job) -> String {
+    let progress = job.progress.lock().map(|slot| *slot).ok();
+    let Some(progress) = progress.filter(|p| p.percent > 0.0) else {
+        return format!("  {}", job.summary());
+    };
+    let filled = ((progress.percent / 100.0) * 12.0).round() as usize;
+    let filled = filled.min(12);
+    let bar: String = "█".repeat(filled) + &"░".repeat(12 - filled);
+    let mut text = format!("  {} {:>5.1}%", bar, progress.percent);
+    if let Some(total) = progress.total {
+        text.push_str(&format!(
+            " · {} of {}",
+            stats::size_text(progress.downloaded),
+            stats::size_text(total)
+        ));
+    }
+    if let Some(speed) = progress.speed {
+        text.push_str(&format!(" · {}", stats::speed_text(speed)));
+    }
+    if let Some(eta) = progress.eta {
+        text.push_str(&format!(" · {} left", format_duration(eta as f64)));
+    }
+    text
 }
 
 fn render_rows(
@@ -2386,6 +2432,26 @@ fn render_rows(
     }
 
     f.render_widget(List::new(items).block(block), area);
+
+    // A slim scroll thumb on the right edge when the list is longer
+    // than the panel, so it is obvious there is more below.
+    let height = (inner.height as usize).max(1);
+    if total > height {
+        let sel = selected.unwrap_or(0);
+        let (start, _) = window(sel, total, height);
+        let mut state =
+            ScrollbarState::new(total).position(start).viewport_content_length(height);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .thumb_style(Style::default().fg(accent()));
+        f.render_stateful_widget(
+            scrollbar,
+            area.inner(&Margin {
+                vertical: 1,
+                horizontal: 0,
+            }),
+            &mut state,
+        );
+    }
 }
 
 fn render_options(
@@ -2533,6 +2599,7 @@ fn render_missing_deps(f: &mut ratatui::Frame, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(warn_colour()))
         .title(Span::styled(
             " dependencies ",
@@ -2553,11 +2620,11 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .margin(1)
+        .margin(0)
         .constraints([
-            Constraint::Length(3),
+            Constraint::Length(5),
             Constraint::Min(8),
-            Constraint::Length(2),
+            Constraint::Length(4),
         ])
         .split(f.size());
 
@@ -2966,7 +3033,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
             );
         }
         AppState::Queue => {
-            let (rows, total, running, max_concurrent, done, failed, log_rows, log_lines) = {
+            let (rows, total, running, max_concurrent, done, failed, log_rows, log_lines, overall, known_total, done_bytes) = {
                 let state = app.queue.lock().unwrap_or_else(|e| e.into_inner());
                 let total = state.jobs.len();
                 let running = state
@@ -2989,6 +3056,29 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                         )
                     })
                     .count();
+                // Bytes in hand: finished jobs count in full, running ones
+                // count what they have downloaded so far.
+                let done_bytes: u64 = state
+                    .jobs
+                    .iter()
+                    .filter(|job| {
+                        matches!(
+                            job.state,
+                            queue::JobState::Done | queue::JobState::Running
+                        )
+                    })
+                    .map(|job| job.progress.lock().map(|slot| slot.downloaded).unwrap_or(0))
+                    .sum();
+                let known_total: u64 = state
+                    .jobs
+                    .iter()
+                    .filter_map(|job| job.progress.lock().ok().and_then(|slot| slot.total))
+                    .sum();
+                let overall = if known_total > 0 {
+                    ((done_bytes as f64 / known_total as f64) * 100.0).min(100.0)
+                } else {
+                    0.0
+                };
 
                 let rows: Vec<Line<'static>> = state
                     .jobs
@@ -3010,7 +3100,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                             ),
                             Span::styled(job.spec.title.clone(), Style::default().fg(text_colour())),
                             Span::styled(
-                                format!("  {}", job.summary()),
+                                progress_text(job),
                                 Style::default().fg(muted()),
                             ),
                         ])
@@ -3026,7 +3116,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                         let lines = log.lock().unwrap_or_else(|e| e.into_inner());
                         // The log panel shows the last screenful; reading more
                         // rows than fit is wasted work on every frame.
-                        let visible = (body.height.saturating_sub(3) as usize * 45 / 100).max(1);
+                        let visible = (body.height.saturating_sub(4) as usize * 45 / 100).max(1);
                         let rows: Vec<Line<'static>> = lines
                             .iter()
                             .rev()
@@ -3061,13 +3151,41 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     failed,
                     log_rows,
                     log_lines,
+                    overall,
+                    known_total,
+                    done_bytes,
                 )
             };
 
             let parts = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Percentage(55), Constraint::Min(5)])
+                .constraints([
+                    Constraint::Length(3),
+                    Constraint::Percentage(52),
+                    Constraint::Min(4),
+                ])
                 .split(body);
+
+            if known_total > 0 {
+                let label = format!(
+                    "Overall · {:.0}% · {} of {}",
+                    overall,
+                    stats::size_text(done_bytes),
+                    stats::size_text(known_total)
+                );
+                let gauge = Gauge::default()
+                    .percent(overall as u16)
+                    .label(label)
+                    .gauge_style(Style::default().fg(accent()).bg(chip_bg()));
+                f.render_widget(gauge.block(panel(" Overall progress ".to_string())), parts[0]);
+            } else {
+                let note = Paragraph::new(Line::from(Span::styled(
+                    " sizes appear once a download reports progress ",
+                    Style::default().fg(muted()),
+                )))
+                .block(panel(" Overall progress ".to_string()));
+                f.render_widget(note, parts[0]);
+            }
 
             let selected = if total == 0 {
                 None
@@ -3076,7 +3194,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
             };
             render_rows(
                 f,
-                parts[0],
+                parts[1],
                 format!(
                     " Queue · {} jobs · {} running (max {}) ",
                     total, running, max_concurrent
@@ -3088,7 +3206,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
             );
             render_rows(
                 f,
-                parts[1],
+                parts[2],
                 " Selected job log ".to_string(),
                 Some(format!("{} lines", log_lines)),
                 log_rows,
