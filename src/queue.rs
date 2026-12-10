@@ -249,7 +249,7 @@ pub fn set_max_concurrent(queue: &Queue, max: usize) {
 pub fn start_supervisor(queue: Queue, ytdlp: PathBuf) {
     thread::spawn(move || {
         loop {
-            thread::sleep(Duration::from_millis(120));
+            thread::sleep(Duration::from_millis(60));
 
             let mut started: Vec<usize> = Vec::new();
             {
@@ -423,6 +423,14 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             "10",
             "--retry-sleep",
             "1",
+            // Pull the pieces of one file at the same time. This is the biggest
+            // single download-speed gain yt-dlp offers; without it every file
+            // arrives one fragment at a time.
+            "--concurrent-fragments",
+            "5",
+            // The progress box does not need a fresh line every fragment.
+            "--progress-delta",
+            "0.25",
         ]);
         cmd.args(yt_dlp_extras(spec.cookies));
 
