@@ -223,6 +223,9 @@ struct App {
 
     // Frame counter used for the loading animation
     tick: u64,
+    // When the app started; drives the spinner so its speed does not
+    // depend on how often the screen is redrawn.
+    started_at: std::time::Instant,
 
     // Areas recorded while rendering, so mouse clicks can be mapped to actions
     hit_areas: Vec<(Rect, Action)>,
@@ -330,6 +333,7 @@ impl App {
             deps_open: false,
             status_message: String::new(),
             tick: 0,
+            started_at: std::time::Instant::now(),
             hit_areas: Vec::new(),
             hovered: None,
             should_quit: false,
@@ -477,10 +481,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// How long the event wait may block, in milliseconds. It also caps the
+/// steady redraw rate, so the screen is never rebuilt more often than
+/// this allows while work is running.
+const POLL_MS: u64 = 50;
+
 fn run_app<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
 ) -> io::Result<()> {
+    // Last steady redraw, so the running screens rebuild at most ten
+    // times a second instead of once per poll.
+    let mut last_draw = std::time::Instant::now();
     loop {
         // Only repaint when the screen can have changed: while work is
         // running, or before the first frame. An idle screen is left
@@ -493,13 +505,16 @@ fn run_app<B: ratatui::backend::Backend>(
             .lock()
             .map(|q| q.jobs.iter().any(|j| j.state == queue::JobState::Running))
             .unwrap_or(false);
-        if active || app.tick == 0 {
+        if app.tick == 0
+            || (active && last_draw.elapsed() >= Duration::from_millis(100))
+        {
             record_finished_jobs(app);
             poll_monitor(app);
             terminal.draw(|f| ui(f, app))?;
+            last_draw = std::time::Instant::now();
         }
 
-        if event::poll(Duration::from_millis(50))? {
+        if event::poll(Duration::from_millis(POLL_MS))? {
             let event = event::read()?;
 
             if let Event::Mouse(mouse) = &event {
@@ -1161,12 +1176,16 @@ fn filtered_history(app: &App) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
-            // Lowercase the needle once, not once per field of every entry.
-            needle.is_empty()
-                || entry.title.to_lowercase().contains(&needle)
-                || entry.path.to_lowercase().contains(&needle)
-                || entry.dir.to_lowercase().contains(&needle)
-                || entry.url.to_lowercase().contains(&needle)
+            if needle.is_empty() {
+                return true;
+            }
+            // One lowercase buffer for the entry, not one per field.
+            let haystack = format!(
+                "{}\u{1}{}\u{1}{}\u{1}{}",
+                entry.title, entry.path, entry.dir, entry.url
+            )
+            .to_lowercase();
+            haystack.contains(&needle)
         })
         .filter(|(_, entry)| match app.history_only {
             1 => entry.ok,
@@ -2335,6 +2354,9 @@ fn render_rows(
     } else {
         let sel = selected.unwrap_or(0);
         let (start, end) = window(sel, total, (inner.height as usize).max(1));
+        // Only the visible rows are turned into list items; the caller may
+        // hand over every row, and building items for rows nobody sees
+        // is pure waste on a long list.
         for (offset, row) in rows[start..end].iter().enumerate() {
             let index = start + offset;
             let is_selected = selected == Some(index);
@@ -2713,7 +2735,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
             }
 
             let frames = ["◐", "◓", "◑", "◒"];
-            let frame = frames[((app.tick / 4) % 4) as usize];
+            let frame = frames[((app.started_at.elapsed().as_millis() / 200) % 4) as usize];
             let parts = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
@@ -3002,10 +3024,13 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 let (log_rows, log_lines) = match selected_log {
                     Some(log) => {
                         let lines = log.lock().unwrap_or_else(|e| e.into_inner());
+                        // The log panel shows the last screenful; reading more
+                        // rows than fit is wasted work on every frame.
+                        let visible = (body.height.saturating_sub(3) as usize * 45 / 100).max(1);
                         let rows: Vec<Line<'static>> = lines
                             .iter()
                             .rev()
-                            .take(300)
+                            .take(visible)
                             .rev()
                             .map(|line| {
                                 let style = if line.starts_with("ERR:") {

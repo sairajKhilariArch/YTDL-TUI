@@ -212,12 +212,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          apk="$(find android-app/target -path '*release/apk/*.apk' | head -n 1)"
+          # cargo-apk2 leaves two files: "<name>-unaligned.apk" (unsigned,
+          # unaligned) and "<name>.apk" (aligned and signed). Pick the signed
+          # one by excluding the unaligned file, or the release ships an APK
+          # that Android refuses as invalid.
+          apk="$(find android-app/target -path '*release/apk/*.apk' ! -name '*-unaligned.apk' | head -n 1)"
           if [ -z "$apk" ]; then
-            echo "no apk was produced" >&2
+            echo "no signed apk was produced" >&2
             find android-app/target -name '*.apk' >&2 || true
             exit 1
           fi
+          # Fail the job instead of shipping a bad file if signing is ever
+          # skipped again: an unsigned APK cannot be installed.
+          signer="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$signer" verify "$apk"
           cp "$apk" "dist/YTDL-TUI-Android-arm64.apk"
           (cd dist && sha256sum "YTDL-TUI-Android-arm64.apk" > "YTDL-TUI-Android-arm64.sha256")
           ls -lh dist
