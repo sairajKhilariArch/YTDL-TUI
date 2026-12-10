@@ -98,6 +98,9 @@ impl Job {
     }
 }
 
+/// The most downloads that may run at the same time.
+pub const MAX_CONCURRENT: usize = 100;
+
 pub struct QueueState {
     pub jobs: Vec<Job>,
     /// How many jobs may run at once.
@@ -110,7 +113,7 @@ pub type Queue = Arc<Mutex<QueueState>>;
 pub fn new_queue(max_concurrent: usize) -> Queue {
     Arc::new(Mutex::new(QueueState {
         jobs: Vec::new(),
-        max_concurrent: max_concurrent.max(1),
+        max_concurrent: max_concurrent.clamp(1, MAX_CONCURRENT),
         next_id: 0,
     }))
 }
@@ -241,7 +244,7 @@ pub fn move_job(queue: &Queue, index: usize, up: bool) -> bool {
 
 pub fn set_max_concurrent(queue: &Queue, max: usize) {
     if let Ok(mut state) = queue.lock() {
-        state.max_concurrent = max.clamp(1, 6);
+        state.max_concurrent = max.clamp(1, MAX_CONCURRENT);
     }
 }
 

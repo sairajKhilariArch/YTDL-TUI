@@ -262,7 +262,9 @@ pub fn load() -> Prefs {
     let Ok(text) = fs::read_to_string(path()) else {
         return Prefs::default();
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    let mut prefs: Prefs = serde_json::from_str(&text).unwrap_or_default();
+    prefs.workers = prefs.workers.clamp(1, crate::queue::MAX_CONCURRENT);
+    prefs
 }
 
 pub fn save(prefs: &Prefs) {
