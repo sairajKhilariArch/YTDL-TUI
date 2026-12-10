@@ -40,18 +40,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Everything the filtered list looks at.
-    pub fn matches(&self, needle: &str) -> bool {
-        if needle.is_empty() {
-            return true;
-        }
-        let needle = needle.to_lowercase();
-        self.title.to_lowercase().contains(&needle)
-            || self.path.to_lowercase().contains(&needle)
-            || self.dir.to_lowercase().contains(&needle)
-            || self.url.to_lowercase().contains(&needle)
-    }
-
     /// Whether the record still has its file on disk.
     pub fn file_exists(&self) -> bool {
         !self.path.is_empty() && PathBuf::from(&self.path).is_file()

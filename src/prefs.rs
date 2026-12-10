@@ -245,7 +245,7 @@ impl Default for Prefs {
             acodec: 0,
             extras: 0,
             theme: 0,
-            workers: 2,
+            workers: 3,
             shortcuts: Shortcuts::default(),
             profiles: Vec::new(),
         }

@@ -482,14 +482,35 @@ fn run_app<B: ratatui::backend::Backend>(
     app: &mut App,
 ) -> io::Result<()> {
     loop {
-        record_finished_jobs(app);
-        poll_monitor(app);
-        terminal.draw(|f| ui(f, app))?;
+        // Only repaint when the screen can have changed: while work is
+        // running, or before the first frame. An idle screen is left
+        // alone, so an empty loop costs almost nothing.
+        let active = matches!(
+            app.state,
+            AppState::FetchingMetadata | AppState::Queue | AppState::Estimate
+        ) || app
+            .queue
+            .lock()
+            .map(|q| q.jobs.iter().any(|j| j.state == queue::JobState::Running))
+            .unwrap_or(false);
+        if active || app.tick == 0 {
+            record_finished_jobs(app);
+            poll_monitor(app);
+            terminal.draw(|f| ui(f, app))?;
+        }
 
-        if event::poll(Duration::from_millis(100))? {
+        if event::poll(Duration::from_millis(50))? {
             let event = event::read()?;
 
             if let Event::Mouse(mouse) = &event {
+                // A bare move that stays on the same target changes
+                // nothing on screen. Skipping the redraw stops the
+                // mouse repainting the whole screen many times a second.
+                if matches!(mouse.kind, MouseEventKind::Moved)
+                    && app.hovered == app.hit(mouse.column, mouse.row)
+                {
+                    continue;
+                }
                 handle_mouse(app, *mouse);
                 if app.should_quit {
                     return Ok(());
@@ -498,6 +519,9 @@ fn run_app<B: ratatui::backend::Backend>(
             }
             if let Event::Key(key) = event {
                 if key.kind != crossterm::event::KeyEventKind::Press {
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
                     continue;
                 }
 
@@ -516,6 +540,9 @@ fn run_app<B: ratatui::backend::Backend>(
                     ) {
                         app.deps_open = false;
                     }
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
                     continue;
                 }
 
@@ -525,6 +552,9 @@ fn run_app<B: ratatui::backend::Backend>(
                     && let KeyCode::Char(c) = key.code
                         && let Some(shortcut) = app.prefs.shortcuts.action_for(c) {
                             open_shortcut(app, shortcut);
+                            record_finished_jobs(app);
+                            poll_monitor(app);
+                            terminal.draw(|f| ui(f, app))?;
                             continue;
                         }
 
@@ -533,6 +563,9 @@ fn run_app<B: ratatui::backend::Backend>(
                     && app.state == AppState::History
                 {
                     history_retry(app);
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
                     continue;
                 }
 
@@ -541,12 +574,18 @@ fn run_app<B: ratatui::backend::Backend>(
                     && app.state == AppState::History
                 {
                     history_retry_failed(app);
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
                     continue;
                 }
 
                 if key.code == KeyCode::Tab && app.state == AppState::History {
                     app.history_only = (app.history_only + 1) % HISTORY_ONLY.len();
                     app.history_selected = 0;
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
                     continue;
                 }
 
@@ -554,6 +593,9 @@ fn run_app<B: ratatui::backend::Backend>(
                     app.monitor_view = (app.monitor_view + 1) % 2;
                     app.monitor_selected = 0;
                     app.monitor_pending_selected = 0;
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
                     continue;
                 }
 
@@ -575,6 +617,9 @@ fn run_app<B: ratatui::backend::Backend>(
                         KeyCode::Char(c) if app.capturing_shortcut => bind_shortcut(app, c),
                         _ => {}
                     }
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
                     continue;
                 }
 
@@ -1060,6 +1105,7 @@ fn start_estimate(app: &mut App) {
         .lock()
         .map(|all| all.iter().filter(|video| video.selected).cloned().collect())
         .unwrap_or_default();
+    let format = plan.format.clone();
 
     {
         let mut guard = app.estimates.lock().unwrap_or_else(|e| e.into_inner());
@@ -1080,16 +1126,29 @@ fn start_estimate(app: &mut App) {
         .cloned()
         .unwrap_or_else(|| PathBuf::from("yt-dlp"));
 
-    thread::spawn(move || {
-        for (index, video) in videos.iter().enumerate() {
-            let bytes = yt_dlp_estimate(&ytdlp, &video.url, &plan.format, cookies);
-            if let Ok(mut guard) = estimates.lock()
+    // Each probe asks YouTube for one video's size; run several at once so a
+    // long selection does not probe one video at a time.
+    let videos: Arc<Vec<VideoItem>> = Arc::new(videos);
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..3usize.min(videos.len()) {
+        let list = Arc::clone(&videos);
+        let est = Arc::clone(&estimates);
+        let bin = ytdlp.clone();
+        let fmt = format.clone();
+        let next = Arc::clone(&next);
+        thread::spawn(move || loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= list.len() {
+                break;
+            }
+            let bytes = yt_dlp_estimate(&bin, &list[index].url, &fmt, cookies);
+            if let Ok(mut guard) = est.lock()
                 && let Some(slot) = guard.get_mut(index) {
                     slot.bytes = bytes;
                     slot.done = true;
                 }
-        }
-    });
+        });
+    }
 
     app.state = AppState::Estimate;
 }
@@ -1097,11 +1156,18 @@ fn start_estimate(app: &mut App) {
 /// Indices into `app.history` that pass the text and status filters, in
 /// display order.
 fn filtered_history(app: &App) -> Vec<usize> {
-    let needle = app.history_filter.trim();
+    let needle = app.history_filter.trim().to_lowercase();
     app.history
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.matches(needle))
+        .filter(|(_, entry)| {
+            // Lowercase the needle once, not once per field of every entry.
+            needle.is_empty()
+                || entry.title.to_lowercase().contains(&needle)
+                || entry.path.to_lowercase().contains(&needle)
+                || entry.dir.to_lowercase().contains(&needle)
+                || entry.url.to_lowercase().contains(&needle)
+        })
         .filter(|(_, entry)| match app.history_only {
             1 => entry.ok,
             2 => !entry.ok,
@@ -2553,7 +2619,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                         ("✗ ", accent())
                     };
                     let detail = if entry.ok {
-                        if entry.file_exists() {
+                        if !entry.path.is_empty() && std::path::Path::new(&entry.path).exists() {
                             entry.path.clone()
                         } else {
                             format!("{} (file no longer on disk)", entry.path)
