@@ -51,6 +51,14 @@ extract_native_libs = true
 [[package.metadata.android.application.activity]]
 name = "android.app.NativeActivity"
 
+# NativeActivity loads the library named here and calls android_main in it.
+# cargo-apk2 only fills this in when the entry already exists, so it must be
+# listed: without it the built APK has no lib_name at all, the activity
+# cannot load the code, and the app closes the moment it is launched.
+[[package.metadata.android.application.activity.meta_data]]
+name = "android.app.lib_name"
+value = "ytdl_droid"
+
 [[package.metadata.android.application.activity.intent_filter]]
 actions = ["android.intent.action.MAIN"]
 categories = ["android.intent.category.LAUNCHER"]
