@@ -160,6 +160,9 @@
     .download-status{font:11px var(--mono);color:var(--muted);margin-top:14px;line-height:1.7}
     .download-status a{color:var(--accent-text);text-decoration:underline}
     .gui-builds{margin-top:18px}
+    .show-more-wrap{margin-top:16px}
+    .show-more{width:100%}
+    .extra-releases[hidden]{display:none}
     .gui-builds .kicker{margin-bottom:8px}
 
     .workflow{display:grid;grid-template-columns:.8fr 1.2fr;gap:48px;align-items:start}
@@ -408,6 +411,7 @@
             <div class="release-empty">Open the latest release to see the available downloads for your system.</div>
           </article>
         </div>
+        <div class="show-more-wrap" id="showMoreWrap" hidden><button class="btn btn-secondary show-more" id="showMoreBtn" type="button" aria-expanded="false">Show more versions</button></div>
         <div class="gui-builds" id="guiBuilds" hidden>
           <div class="kicker">GUI branch builds</div>
           <div class="release-list" id="guiGrid"></div>
@@ -878,12 +882,38 @@
             ? stableReleases.map(group).join('')
             : '<article class="release-group"><div class="release-empty">No stable release found yet. The GUI branch builds are listed below.</div></article>';
 
-          var guiSection = document.getElementById('guiBuilds');
-          var guiGrid = document.getElementById('guiGrid');
-          if (guiSection && guiGrid) {
-            guiGrid.innerHTML = branchBuilds.map(group).join('');
-            guiSection.hidden = branchBuilds.length === 0;
+          var INITIAL_COUNT = 2;
+          var showAll = false;
+          var showMoreWrap = document.getElementById('showMoreWrap');
+          var showMoreBtn = document.getElementById('showMoreBtn');
+          var renderReleases = function () {
+            var stableShown = showAll ? stableReleases : stableReleases.slice(0, INITIAL_COUNT);
+            var stableExtra = showAll ? [] : stableReleases.slice(INITIAL_COUNT);
+            var guiShown = showAll ? branchBuilds : branchBuilds.slice(0, INITIAL_COUNT);
+            var guiExtra = showAll ? [] : branchBuilds.slice(INITIAL_COUNT);
+            grid.innerHTML = stableReleases.length
+              ? stableShown.map(group).join('') + (stableExtra.length ? '<div class="extra-releases" hidden>' + stableExtra.map(group).join('') + '</div>' : '')
+              : '<article class="release-group"><div class="release-empty">No stable release found yet. The GUI branch builds are listed below.</div></article>';
+            var guiSection = document.getElementById('guiBuilds');
+            var guiGrid = document.getElementById('guiGrid');
+            if (guiSection && guiGrid) {
+              guiGrid.innerHTML = guiShown.map(group).join('') + (guiExtra.length ? '<div class="extra-releases" hidden>' + guiExtra.map(group).join('') + '</div>' : '');
+              guiSection.hidden = branchBuilds.length === 0;
+            }
+            var hasMore = stableReleases.length > INITIAL_COUNT || branchBuilds.length > INITIAL_COUNT;
+            if (showMoreWrap) { showMoreWrap.hidden = !hasMore; }
+            if (showMoreBtn) {
+              showMoreBtn.textContent = showAll ? 'Show less' : 'Show more versions';
+              showMoreBtn.setAttribute('aria-expanded', String(showAll));
+            }
+          };
+          if (showMoreBtn) {
+            showMoreBtn.addEventListener('click', function () {
+              showAll = !showAll;
+              renderReleases();
+            });
           }
+          renderReleases();
           status.innerHTML = 'Only files actually uploaded to GitHub Releases are shown. <a href="' + releasePage + '" target="_blank" rel="noreferrer">All release notes ↗</a>';
         } catch (error) {
           version.textContent = 'Browse published releases';
