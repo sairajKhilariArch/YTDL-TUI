@@ -30,7 +30,7 @@ pub struct Palette {
 
 /// The table is a `static`, not a `const`, so `palette()` can hand out a
 /// reference to one entry that lives for the whole run.
-pub static THEMES: [Palette; 5] = [
+pub static THEMES: [Palette; 6] = [
     Palette {
         name: "Crimson",
         accent: Color::Rgb(255, 96, 102),
@@ -90,6 +90,18 @@ pub static THEMES: [Palette; 5] = [
         chip_bg: Color::Rgb(36, 36, 36),
         hover_bg: Color::Rgb(28, 28, 28),
         border: Color::Rgb(64, 64, 64),
+    },
+    Palette {
+        name: "Light",
+        accent: Color::Rgb(214, 31, 44),
+        accent_soft: Color::Rgb(179, 18, 32),
+        ok: Color::Rgb(14, 124, 79),
+        warn: Color::Rgb(160, 105, 10),
+        muted: Color::Rgb(95, 91, 105),
+        text: Color::Rgb(23, 23, 28),
+        chip_bg: Color::Rgb(232, 230, 226),
+        hover_bg: Color::Rgb(240, 238, 234),
+        border: Color::Rgb(180, 175, 168),
     },
 ];
 
@@ -264,6 +276,7 @@ pub fn load() -> Prefs {
     };
     let mut prefs: Prefs = serde_json::from_str(&text).unwrap_or_default();
     prefs.workers = prefs.workers.clamp(1, crate::queue::MAX_CONCURRENT);
+    prefs.theme = prefs.theme.min(THEMES.len() - 1);
     prefs
 }
 
