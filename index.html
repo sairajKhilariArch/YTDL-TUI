@@ -12,6 +12,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ff454f'/%3E%3Cpath d='M18 20h28v7H36v19h-8V27H18z' fill='%2308080b'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <noscript><style>.page-panel[hidden]{display:block!important}</style></noscript>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&family=Archivo:ital,wght@0,500;0,600;0,700;0,800;0,900;1,800&display=swap" rel="stylesheet">
   <style>
     :root{
@@ -198,7 +199,9 @@
     .reveal.visible{opacity:1;transform:none}
 
     @media(max-width:1000px){
-      .navlinks a:not(.navcta):not(.version-chip){display:none}
+      .nav{height:auto}
+      .nav-in{flex-wrap:wrap;padding:10px 0}
+      .navlinks{flex-wrap:wrap;gap:10px}
     }
     @media(max-width:880px){
       .hero-grid,.workflow,.keys{grid-template-columns:1fr;gap:34px}
@@ -262,6 +265,14 @@
     .anim-ready .reveal.visible{opacity:1;transform:none}
     .no-anim .reveal{opacity:1;transform:none}
     @media(prefers-reduced-motion:reduce){.bt-dot{animation:none}}
+    /* ---- tab pages: one section open at a time ---- */
+    .page-panel[hidden]{display:none!important}
+    main .page-panel{padding-top:52px}
+    .page-tab{background:none;border:1px solid transparent;color:var(--muted);font:inherit;font-size:13px;padding:8px 13px;border-radius:8px;cursor:pointer;transition:color .2s,background .2s,border-color .2s}
+    .page-tab:hover{color:#fff}
+    .page-tab.is-active{color:#fff;border-color:var(--accent);background:var(--accent-soft)}
+    button.version-chip{font-family:var(--mono);cursor:pointer}
+    @media(max-width:560px){.page-tab{padding:7px 9px;font-size:12px}.navlinks{gap:6px}}
   </style>
 </head>
 <body>
@@ -271,10 +282,11 @@
     <div class="wrap nav-in">
       <a class="brand" href="#top" aria-label="YTDL-TUI home"><span class="brand-icon">YT</span><span>YTDL<em>-TUI</em></span></a>
       <nav class="navlinks" aria-label="Main navigation">
-        <a href="#features">Features</a>
-        <a href="#formats">Formats</a>
-        <a href="#downloads">Downloads</a>
-        <a href="#install">Install</a>
+        <button class="page-tab is-active" type="button" data-page-tab="home" role="tab" aria-selected="true">Home</button>
+        <button class="page-tab" type="button" data-page-tab="features" role="tab" aria-selected="false">Features</button>
+        <button class="page-tab" type="button" data-page-tab="formats" role="tab" aria-selected="false">Formats</button>
+        <button class="page-tab" type="button" data-page-tab="downloads" role="tab" aria-selected="false">Downloads</button>
+        <button class="page-tab" type="button" data-page-tab="install" role="tab" aria-selected="false">Install</button>
         <div class="themes" role="group" aria-label="Theme">
           <button class="swatch crimson" data-set-theme="crimson" aria-pressed="true" title="Crimson" aria-label="Crimson theme"></button>
           <button class="swatch ocean" data-set-theme="ocean" aria-pressed="false" title="Ocean" aria-label="Ocean theme"></button>
@@ -282,14 +294,14 @@
           <button class="swatch amber" data-set-theme="amber" aria-pressed="false" title="Amber" aria-label="Amber theme"></button>
           <button class="swatch mono" data-set-theme="mono" aria-pressed="false" title="Mono" aria-label="Mono theme"></button>
         </div>
-        <a class="version-chip" data-app-version href="#downloads" title="Current release version"><span data-app-version>v15.0.0</span></a>
+        <button class="version-chip" type="button" data-goto="downloads" title="Current release version"><span data-app-version>v15.0.0</span></button>
         <a class="navcta" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">GitHub ↗</a>
       </nav>
     </div>
   </header>
 
   <main id="top">
-    <div class="wrap hero">
+    <div class="wrap hero page-panel" id="page-home" data-page-panel="home">
       <div class="hero-grid">
         <div class="reveal">
           <div class="eyebrow"><span class="pulse"></span> Rust · Terminal · <span data-app-version>v15.0.0</span></div>
@@ -330,7 +342,7 @@
       </div>
     </div>
 
-    <section id="features">
+    <section class="page-panel" id="features" data-page-panel="features" hidden>
       <div class="wrap">
         <div class="section-head reveal">
           <div class="kicker">01 / Features</div>
@@ -348,7 +360,7 @@
       </div>
     </section>
 
-    <section>
+    <section class="page-panel" data-page-panel="features" hidden>
       <div class="wrap">
         <div class="keys reveal">
           <div>
@@ -368,7 +380,7 @@
       </div>
     </section>
 
-    <section id="formats">
+    <section class="page-panel" id="formats" data-page-panel="formats" hidden>
       <div class="wrap">
         <div class="section-head reveal">
           <div class="kicker">03 / Formats</div>
@@ -395,7 +407,7 @@
       </div>
     </section>
 
-    <section id="downloads">
+    <section class="page-panel" id="downloads" data-page-panel="downloads" hidden>
       <div class="wrap">
         <div class="section-head reveal">
           <div class="kicker">04 / Downloads</div>
@@ -421,7 +433,7 @@
       </div>
     </section>
 
-    <section id="how-it-works">
+    <section class="page-panel" id="how-it-works" data-page-panel="install" hidden>
       <div class="wrap workflow">
         <div class="section-head reveal"><div class="kicker">05 / Workflow</div><h2>Less friction.<br>More control.</h2><p>From a link to a finished file in eleven steps, with a size estimate before anything starts.</p></div>
         <div class="steps">
@@ -433,7 +445,7 @@
       </div>
     </section>
 
-    <section id="install">
+    <section class="page-panel" id="install" data-page-panel="install" hidden>
       <div class="wrap">
         <div class="section-head reveal"><div class="kicker">06 / Get started</div><h2>Ready when you are.</h2><p>Grab a release for a ready-made build, or clone the repository and run it from source. FFmpeg is the one thing you install yourself; <code>yt-dlp</code> is managed for you.</p></div>
         <div class="codebox reveal">
@@ -453,7 +465,7 @@
       </div>
     </section>
 
-    <section>
+    <section class="page-panel" data-page-panel="install" hidden>
       <div class="wrap">
         <div class="cta-panel reveal">
           <div><div class="kicker">Take it for a spin</div><h2>Meet your new terminal workflow.</h2><p>Explore the source, grab the latest build, and follow the project as it grows.</p></div>
@@ -479,6 +491,57 @@
   <script>
     (function () {
       var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      /* ---- page tabs: one section open at a time ---- */
+      var PAGE_IDS = ['home', 'features', 'formats', 'downloads', 'install'];
+      var PAGE_TITLES = { home: 'YTDL-TUI \u2014 Download at terminal speed', features: 'Features \u00b7 YTDL-TUI', formats: 'Formats \u00b7 YTDL-TUI', downloads: 'Downloads \u00b7 YTDL-TUI', install: 'Install \u00b7 YTDL-TUI' };
+      function pageFromHash() {
+        var h = (window.location.hash || '').replace('#', '');
+        if (h === 'top') h = 'home';
+        if (h === 'how-it-works') h = 'install';
+        return PAGE_IDS.indexOf(h) >= 0 ? h : 'home';
+      }
+      function showPage(id, push) {
+        if (PAGE_IDS.indexOf(id) < 0) id = 'home';
+        Array.prototype.slice.call(document.querySelectorAll('[data-page-panel]')).forEach(function (panel) {
+          panel.hidden = panel.getAttribute('data-page-panel') !== id;
+        });
+        Array.prototype.slice.call(document.querySelectorAll('[data-page-tab]')).forEach(function (tab) {
+          var on = tab.getAttribute('data-page-tab') === id;
+          tab.classList.toggle('is-active', on);
+          tab.setAttribute('aria-selected', String(on));
+        });
+        Array.prototype.slice.call(document.querySelectorAll('[data-page-panel="' + id + '"] .reveal')).forEach(function (el) {
+          el.classList.add('visible');
+        });
+        document.title = PAGE_TITLES[id] || PAGE_TITLES.home;
+        window.scrollTo(0, 0);
+        if (push) {
+          var target = '#' + id;
+          if (window.location.hash !== target) {
+            if (window.history && window.history.pushState) { window.history.pushState(null, '', target); }
+            else { window.location.hash = target; }
+          }
+        }
+      }
+      Array.prototype.slice.call(document.querySelectorAll('[data-page-tab]')).forEach(function (tab) {
+        tab.addEventListener('click', function () { showPage(tab.getAttribute('data-page-tab'), true); });
+      });
+      document.addEventListener('click', function (event) {
+        var gotoBtn = event.target.closest ? event.target.closest('[data-goto]') : null;
+        if (gotoBtn) { event.preventDefault(); showPage(gotoBtn.getAttribute('data-goto'), true); return; }
+        var anchor = event.target.closest ? event.target.closest('a[href^="#"]') : null;
+        if (anchor) {
+          var href = anchor.getAttribute('href') || '';
+          var targetId = href.replace('#', '');
+          if (targetId === 'top' || PAGE_IDS.indexOf(targetId) >= 0 || targetId === 'how-it-works') {
+            event.preventDefault();
+            showPage(targetId === 'top' ? 'home' : targetId, true);
+          }
+        }
+      });
+      window.addEventListener('hashchange', function () { showPage(pageFromHash(), false); });
+      showPage(pageFromHash(), false);
 
       /* ---- themes, mirroring the app's five palettes ---- */
       var themes = ['crimson', 'ocean', 'forest', 'amber', 'mono'];
