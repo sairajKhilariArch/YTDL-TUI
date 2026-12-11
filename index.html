@@ -25,6 +25,7 @@
     html[data-theme="forest"]{--accent:#4fd18b;--accent-text:#a5f0c8;--accent-soft:rgba(79,209,139,.14)}
     html[data-theme="amber"]{--accent:#ffb02e;--accent-text:#ffd591;--accent-soft:rgba(255,176,46,.14)}
     html[data-theme="mono"]{--accent:#e9e7ee;--accent-text:#ffffff;--accent-soft:rgba(233,231,238,.12)}
+    html[data-theme="light"]{--bg:#f4f3f1;--panel:#ffffff;--panel2:#eceae6;--text:#17171c;--muted:#5f5b69;--line:rgba(0,0,0,.1);--line2:rgba(0,0,0,.2);--accent:#d61f2c;--accent-text:#b31220;--accent-soft:rgba(214,31,44,.12);--ok:#0e7c4f}
     *{box-sizing:border-box}
     html{scroll-behavior:smooth;scroll-padding-top:92px}
     body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);overflow-x:hidden;-webkit-font-smoothing:antialiased}
@@ -50,7 +51,7 @@
     .swatch{width:15px;height:15px;border-radius:50%;border:1px solid rgba(255,255,255,.25);cursor:pointer;padding:0;transition:transform .2s,box-shadow .2s}
     .swatch:hover{transform:scale(1.18)}
     .swatch[aria-pressed="true"]{box-shadow:0 0 0 2px var(--bg),0 0 0 3px currentColor}
-    .swatch.crimson{background:#ff454f;color:#ff454f}.swatch.ocean{background:#38a8ff;color:#38a8ff}.swatch.forest{background:#4fd18b;color:#4fd18b}.swatch.amber{background:#ffb02e;color:#ffb02e}.swatch.mono{background:#e9e7ee;color:#e9e7ee}
+    .swatch.crimson{background:#ff454f;color:#ff454f}.swatch.ocean{background:#38a8ff;color:#38a8ff}.swatch.forest{background:#4fd18b;color:#4fd18b}.swatch.amber{background:#ffb02e;color:#ffb02e}.swatch.mono{background:#e9e7ee;color:#e9e7ee}.swatch.light{background:#ffffff;color:#d61f2c;border-color:rgba(0,0,0,.4)}
 
     .hero{padding:92px 0 44px;position:relative}
     .hero-grid{display:grid;grid-template-columns:1.02fr .98fr;gap:52px;align-items:center}
@@ -294,6 +295,31 @@
     .version-detail{margin-bottom:16px}
     .back-btn{margin-bottom:14px}
     @media(max-width:560px){.version-item{flex-direction:column;align-items:flex-start;gap:6px}}
+    /* ---- light theme: fixed dark parts get light colours, terminal stays dark ---- */
+    html[data-theme="light"]::selection{color:#fff}
+    html[data-theme="light"] .fx{background-image:linear-gradient(rgba(0,0,0,.05),rgba(0,0,0,.05)),linear-gradient(90deg,rgba(0,0,0,.05),rgba(0,0,0,.05))}
+    html[data-theme="light"] .fx:after{background:repeating-linear-gradient(to bottom,rgba(0,0,0,.03) 0 1px,transparent 1px 4px)}
+    html[data-theme="light"] .nav{background:rgba(244,243,241,.85);border-bottom-color:rgba(0,0,0,.08)}
+    html[data-theme="light"] .navlinks a:hover,html[data-theme="light"] .footer-links a:hover,html[data-theme="light"] .page-tab:hover,html[data-theme="light"] .version-chip:hover{color:#17171c}
+    html[data-theme="light"] .page-tab.is-active{color:#b31220}
+    html[data-theme="light"] .navcta{border-color:rgba(0,0,0,.25);color:#17171c}
+    html[data-theme="light"] .burger{background:#fff}
+    html[data-theme="light"] .burger span{background:#17171c}
+    html[data-theme="light"] .nav.nav-open .navlinks{background:#fff;box-shadow:0 24px 60px rgba(0,0,0,.18)}
+    html[data-theme="light"] .brand-icon,html[data-theme="light"] .btn-primary,html[data-theme="light"] .asset-download,html[data-theme="light"] .hero-badge{color:#fff}
+    html[data-theme="light"] .feature,html[data-theme="light"] .fmt,html[data-theme="light"] .release-group{background:linear-gradient(150deg,#ffffff,#f0eeea)}
+    html[data-theme="light"] .keycard,html[data-theme="light"] .tab,html[data-theme="light"] .download-toolbar{background:#fff}
+    html[data-theme="light"] .keycard kbd,html[data-theme="light"] .tab[aria-selected="true"]{color:#17171c}
+    html[data-theme="light"] .keys{background:radial-gradient(ellipse at 0% 0%,var(--accent-soft),transparent 55%),#fdfcfa}
+    html[data-theme="light"] .release-group-head{background:#f3f1ec}
+    html[data-theme="light"] .asset-item{background:#fff;border-color:rgba(0,0,0,.14)}
+    html[data-theme="light"] .version-menu{background:#fff}
+    html[data-theme="light"] .version-item{background:#fbfaf8}
+    html[data-theme="light"] .btn-secondary{background:#fff;border-color:rgba(0,0,0,.22);color:#17171c}
+    html[data-theme="light"] .marquee{background:#eceae5}
+    html[data-theme="light"] .cta-panel{background:radial-gradient(ellipse at 100% 0%,var(--accent-soft),transparent 48%),linear-gradient(135deg,#ffffff,#f0eeea)}
+    html[data-theme="light"] .fmt li{border-bottom-color:rgba(0,0,0,.08)}
+    html[data-theme="light"] .toast{background:#17171c}
   </style>
 </head>
 <body>
@@ -314,6 +340,7 @@
           <button class="swatch forest" data-set-theme="forest" aria-pressed="false" title="Forest" aria-label="Forest theme"></button>
           <button class="swatch amber" data-set-theme="amber" aria-pressed="false" title="Amber" aria-label="Amber theme"></button>
           <button class="swatch mono" data-set-theme="mono" aria-pressed="false" title="Mono" aria-label="Mono theme"></button>
+          <button class="swatch light" data-set-theme="light" aria-pressed="false" title="Light" aria-label="Light theme"></button>
         </div>
         <button class="version-chip" type="button" data-goto="downloads" title="Current release version"><span data-app-version>v15.0.4</span></button>
         <a class="navcta" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">GitHub ↗</a>
@@ -337,7 +364,7 @@
             <a class="btn btn-primary" href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">↓ Get the latest release</a>
             <a class="btn btn-secondary" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">Explore source ↗</a>
           </div>
-          <div class="micro">11 STEPS · 7 CONTAINERS · 5 THEMES · KEYBOARD FIRST</div>
+          <div class="micro">11 STEPS · 7 CONTAINERS · 6 THEMES · KEYBOARD FIRST</div>
         </div>
 
         <div class="terminal-wrap reveal tilt" id="terminalWrap" aria-label="Animated preview of a YTDL-TUI session"><span class="hero-badge" id="heroBadge">v15 · new</span>
@@ -358,7 +385,7 @@
       <div class="specs reveal">
         <div class="spec"><b data-count="11">11</b><span>Wizard steps</span></div>
         <div class="spec"><b data-count="7">7</b><span>Containers</span></div>
-        <div class="spec"><b data-count="5">5</b><span>Themes</span></div>
+        <div class="spec"><b data-count="6">6</b><span>Themes</span></div>
         <div class="spec"><b data-count="100">100</b><span>Max at once</span></div>
         <div class="spec"><b data-count="500">500</b><span>History rows</span></div>
       </div>
@@ -375,7 +402,7 @@
           <article class="feature reveal"><span class="tag">QUEUE</span><div class="fi">⇅</div><h3>A queue you can steer</h3><p>Pause, resume, cancel, retry or reorder any job. Run up to 100 downloads at once, then dial the limit up or down with <b>+</b> / <b>−</b>.</p></article>
           <article class="feature reveal"><span class="tag">HISTORY</span><div class="fi">◷</div><h3>History that remembers</h3><p>Every finished job is recorded with its path, format and time. Filter it, open the folder, or re-queue a failed download in one key.</p></article>
           <article class="feature reveal"><span class="tag">FORMATS</span><div class="fi">▤</div><h3>Formats that fit</h3><p>MP4, MKV, WebM or audio-only MP3, M4A, FLAC and OPUS, with codec, resolution, bitrate and an estimated size before you commit.</p></article>
-          <article class="feature reveal"><span class="tag">PREFS</span><div class="fi">◑</div><h3>Profiles and themes</h3><p>Save a whole setup as a profile, set the default folder and quality, remap the five panel keys, and pick one of five colour themes.</p></article>
+          <article class="feature reveal"><span class="tag">PREFS</span><div class="fi">◑</div><h3>Profiles and themes</h3><p>Save a whole setup as a profile, set the default folder and quality, remap the five panel keys, and pick one of six colour themes.</p></article>
           <article class="feature reveal"><span class="tag">WATCH</span><div class="fi">◎</div><h3>Watch list</h3><p>Follow channels and playlists. A check lists the newest uploads, reports what is new, and never downloads anything until you ask.</p></article>
           <article class="feature reveal"><span class="tag">STATS</span><div class="fi">▮</div><h3>Live and lifetime stats</h3><p>Per-job percentage, speed, transferred size and ETA, plus session and lifetime totals for successful and failed downloads.</p></article>
         </div>
@@ -584,7 +611,7 @@
       }
 
       /* ---- themes, mirroring the app's five palettes ---- */
-      var themes = ['crimson', 'ocean', 'forest', 'amber', 'mono'];
+      var themes = ['crimson', 'ocean', 'forest', 'amber', 'mono', 'light'];
       var root = document.documentElement;
       var swatches = Array.prototype.slice.call(document.querySelectorAll('[data-set-theme]'));
       var saved = null;
@@ -593,6 +620,8 @@
       function setTheme(name) {
         if (themes.indexOf(name) < 0) return;
         root.setAttribute('data-theme', name);
+        var themeMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeMeta) themeMeta.setAttribute('content', name === 'light' ? '#f4f3f1' : '#08080b');
         try { localStorage.setItem('ytdl-theme', name); } catch (e) {}
         swatches.forEach(function (button) {
           button.setAttribute('aria-pressed', String(button.getAttribute('data-set-theme') === name));
