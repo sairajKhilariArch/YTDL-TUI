@@ -259,7 +259,7 @@
     .keys h2,.cta-panel h2{font-family:var(--sans2);font-weight:800;text-transform:uppercase}
     .feature h3,.fmt h3,.step h3{font-family:var(--sans2)}
     .tilt{transform-style:preserve-3d;will-change:transform}
-    .anim-ready .reveal{opacity:0}
+    .anim-ready .reveal.visible{opacity:1;transform:none}
     .no-anim .reveal{opacity:1;transform:none}
     @media(prefers-reduced-motion:reduce){.bt-dot{animation:none}}
   </style>
@@ -803,6 +803,11 @@
         Array.prototype.slice.call(document.querySelectorAll('.reveal')).forEach(function (el) {
           revealWatch.observe(el);
         });
+        setTimeout(function () {
+          Array.prototype.slice.call(document.querySelectorAll('.reveal')).forEach(function (el) {
+            el.classList.add('visible');
+          });
+        }, 3500);
       } else {
         Array.prototype.slice.call(document.querySelectorAll('.reveal')).forEach(function (el) {
           el.classList.add('visible');
