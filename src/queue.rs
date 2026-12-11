@@ -288,6 +288,156 @@ pub fn start_supervisor(queue: Queue, ytdlp: PathBuf) {
     });
 }
 
+/// Whether a finished file for this job is already in the target folder.
+///
+/// The file name comes from the output template: an optional folder part,
+/// an optional number or date prefix, then the title and the extension.
+/// yt-dlp replaces characters that cannot be in a file name and trims the
+/// result, so the scan compares against those cleaned forms too.
+///
+/// The whole folder tree is scanned, because the file may sit in a volume
+/// or artist subfolder. A `.part` file does not count, an empty file does
+/// not count, and a subtitle or thumbnail with the same name does not count
+/// either - the extension must be the one this job would produce.
+fn existing_output(spec: &JobSpec) -> Option<PathBuf> {
+    let extension = if spec.wants_audio() {
+        spec.audio_format.clone()
+    } else {
+        spec.container.clone()
+    };
+    let wanted = expected_titles(spec);
+    if wanted.is_empty() || extension.is_empty() {
+        return None;
+    }
+    scan_folder_for(&spec.dir, &wanted, &extension)
+}
+
+/// The title forms a file name can take for one job: the raw title, and the
+/// cleaned form yt-dlp writes (illegal characters replaced, the ends trimmed
+/// and cut to 200 characters). A number prefix is dropped by the suffix
+/// match in `title_matches`; a date prefix is matched the same way.
+fn expected_titles(spec: &JobSpec) -> Vec<String> {
+    let title = spec.title.trim();
+    if title.is_empty() {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut push = |name: String| {
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    };
+    push(title.to_string());
+    push(clean_title(title));
+    names
+}
+
+/// yt-dlp's file name cleanup: illegal characters become `_`, the ends are
+/// trimmed, and very long names are cut.
+fn clean_title(title: &str) -> String {
+    let mut cleaned = String::with_capacity(title.len());
+    for ch in title.chars() {
+        if "\\/:*?\"<>|".contains(ch) || ch.is_control() {
+            cleaned.push('_');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    trimmed.chars().take(200).collect()
+}
+
+/// Scans `root` and every folder inside it for a finished file with one of
+/// the wanted titles and the wanted extension. Hidden folders and the
+/// usual build folders are skipped, and the walk stops after a sane number
+/// of folders so a huge tree cannot stall the queue.
+fn scan_folder_for(root: &Path, titles: &[String], extension: &str) -> Option<PathBuf> {
+    let wanted_ext = extension.trim_start_matches('.').to_ascii_lowercase();
+    let mut pending: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(folder) = pending.pop() {
+        visited += 1;
+        if visited > 5000 {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if !skip_folder(&name) {
+                    pending.push(path);
+                }
+            } else if is_finished_file(&path, titles, &wanted_ext) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Folders a download never targets; walking into them only wastes time.
+fn skip_folder(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == ".git"
+        || name == "node_modules"
+        || name == "target"
+        || name == ".cache"
+        || name.starts_with('.')
+}
+
+/// A candidate output file: a real file, not empty, not a `.part` file, with
+/// the wanted extension and a title (optionally behind a number or date
+/// prefix) that matches one of the wanted titles.
+fn is_finished_file(path: &Path, titles: &[String], extension: &str) -> bool {
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+        return false;
+    };
+    if name.ends_with(".part") || name.ends_with(".ytdl") {
+        return false;
+    }
+    let Some(ext) = path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()) else {
+        return false;
+    };
+    if ext != extension {
+        return false;
+    }
+    let Some(stem) = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()) else {
+        return false;
+    };
+    if !titles.iter().any(|wanted| title_matches(&stem, wanted)) {
+        return false;
+    }
+    fs::metadata(path).map(|meta| meta.len() > 0).unwrap_or(false)
+}
+
+/// Matches a file stem against one wanted title. yt-dlp may add a number
+/// prefix (`01 - Title`) or a date prefix (`20240115_Title`); both are a
+/// suffix match behind a separator, so a longer title that merely ends with
+/// the wanted one is not a match.
+fn title_matches(stem: &str, wanted: &str) -> bool {
+    if stem == wanted {
+        return true;
+    }
+    let Some(suffix) = stem.strip_suffix(wanted) else {
+        return false;
+    };
+    let prefix = suffix.trim_end();
+    if prefix.is_empty() {
+        return false;
+    }
+    let last = prefix.chars().last().unwrap_or_default();
+    if matches!(last, '-' | '_' | ' ' | '.' | ')' | ']') {
+        return true;
+    }
+    prefix.chars().all(|ch| ch.is_ascii_digit())
+}
+
 fn log_lines(queue: &Queue, id: usize, lines: Vec<String>) {
     with_job(queue, id, |job| {
         if let Ok(mut log) = job.log.lock() {
@@ -349,6 +499,26 @@ fn run_job(queue: &Queue, id: usize, ytdlp: &Path) {
             format!("ERR: could not create {}: {}", spec.dir.display(), error),
         );
         finish(queue, id, JobState::Failed, error.to_string(), None);
+        return;
+    }
+
+    // Already on disk? Then the download is done without touching the
+    // network. The whole target folder tree is scanned, because the file
+    // may be in a volume or artist subfolder.
+    if let Some(found) = existing_output(&spec) {
+        log_line(&log, format!("Already downloaded: {}", found.display()));
+        log_line(&log, "Done: file already present".to_string());
+        if let Ok(mut slot) = progress.lock() {
+            let size = fs::metadata(&found).map(|meta| meta.len()).unwrap_or(0);
+            *slot = Progress {
+                percent: 100.0,
+                downloaded: size,
+                total: Some(size),
+                speed: None,
+                eta: Some(0),
+            };
+        }
+        finish(queue, id, JobState::Done, String::new(), Some(found));
         return;
     }
 
@@ -650,5 +820,77 @@ mod tests {
         assert!(!move_job(&queue, 0, true));
         assert!(!move_job(&queue, 0, false));
         assert!(!move_job(&queue, 5, true));
+    }
+
+    #[test]
+    fn scans_find_a_file_with_the_same_title_in_a_subfolder() {
+        let root = std::env::temp_dir().join(format!("ytdl-scan-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let sub = root.join("Some Artist");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("My Song.mp4");
+        fs::write(&file, b"data").unwrap();
+
+        let mut s = spec("My Song");
+        s.dir = root.clone();
+        s.template = "%(uploader)s/%(title)s.mp4".to_string();
+        assert_eq!(existing_output(&s), Some(file));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scans_skip_part_files_and_empty_files() {
+        let root = std::env::temp_dir().join(format!("ytdl-scan-test2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("My Song.mp4.part"), b"data").unwrap();
+        fs::write(root.join("Empty.mp4"), b"").unwrap();
+
+        let mut s = spec("My Song");
+        s.dir = root.clone();
+        assert_eq!(existing_output(&s), None);
+        s = spec("Empty");
+        s.dir = root.clone();
+        assert_eq!(existing_output(&s), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scans_match_a_number_prefix_and_a_cleaned_title() {
+        let root = std::env::temp_dir().join(format!("ytdl-scan-test3-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("03 - My Song.mp4"), b"data").unwrap();
+        fs::write(root.join("What_ Is_ This_.mp3"), b"data").unwrap();
+
+        let mut s = spec("My Song");
+        s.dir = root.clone();
+        s.template = "%(title)s.mp4".to_string();
+        assert_eq!(existing_output(&s), Some(root.join("03 - My Song.mp4")));
+
+        let mut a = spec("What: Is/ This?");
+        a.dir = root.clone();
+        a.audio_format = "mp3".to_string();
+        a.container = "mp3".to_string();
+        a.template = "%(title)s.mp3".to_string();
+        assert_eq!(existing_output(&a), Some(root.join("What_ Is_ This_.mp3")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scans_do_not_match_a_different_title_that_ends_the_same() {
+        let root = std::env::temp_dir().join(format!("ytdl-scan-test4-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("My Other Song.mp4"), b"data").unwrap();
+
+        let mut s = spec("Song");
+        s.dir = root.clone();
+        assert_eq!(existing_output(&s), None);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
