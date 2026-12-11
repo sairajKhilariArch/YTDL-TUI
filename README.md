@@ -71,7 +71,7 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 ### Preferences and appearance (`p`)
 
 - Default download folder, preferred format, resolution or bitrate, codecs and extras — the wizard starts with them.
-- Five themes: **Crimson, Ocean, Forest, Amber, Mono**.
+- Six themes: **Crimson, Ocean, Forest, Amber, Mono, Light**.
 - Named **profiles** bundling format, quality, codecs, extras, folder layout and filename prefix.
 - **Remappable keys** for the five panels (`h`, `c`, `p`, `s`, `m` by default).
 

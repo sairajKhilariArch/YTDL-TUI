@@ -280,7 +280,7 @@ What it holds:
 
 - **Download folder** — where every run starts. `Enter` opens the picker; `Esc` there cancels without changing it.
 - **Format, resolution or bitrate, video codec, audio codec, extras** — the defaults the wizard starts with, so a frequent setup is not rebuilt each time.
-- **Theme** — `Crimson`, `Ocean`, `Forest`, `Amber` or `Mono`; panels, chips, hints and highlights all change colour.
+- **Theme** — `Crimson`, `Ocean`, `Forest`, `Amber`, `Mono` or `Light`; panels, chips, hints and highlights all change colour.
 - **Keyboard shortcuts** — opens the key editor described below.
 - **Save as profile** — stores the current format, layout and extras under a name you type.
 
