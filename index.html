@@ -273,6 +273,27 @@
     .page-tab.is-active{color:#fff;border-color:var(--accent);background:var(--accent-soft)}
     button.version-chip{font-family:var(--mono);cursor:pointer}
     @media(max-width:560px){.page-tab{padding:7px 9px;font-size:12px}.navlinks{gap:6px}}
+    /* ---- hamburger menus ---- */
+    .burger{display:inline-flex;flex-direction:column;justify-content:center;gap:5px;width:44px;height:44px;border-radius:10px;border:1px solid var(--line2);background:#14141b;cursor:pointer;padding:0 11px;flex:none}
+    .burger span{display:block;height:2px;background:#fff;border-radius:2px;transition:transform .25s,opacity .25s}
+    .nav.nav-open .burger span:nth-child(1){transform:translateY(7px) rotate(45deg)}
+    .nav.nav-open .burger span:nth-child(2){opacity:0}
+    .nav.nav-open .burger span:nth-child(3){transform:translateY(-7px) rotate(-45deg)}
+    .navlinks{display:none}
+    .nav.nav-open .navlinks{display:flex;position:absolute;top:calc(100% + 10px);left:12px;right:12px;flex-direction:column;align-items:stretch;gap:8px;padding:14px;border:1px solid var(--line2);border-radius:14px;background:#101016;box-shadow:0 24px 60px rgba(0,0,0,.55);z-index:30}
+    .nav.nav-open .page-tab{text-align:left;padding:11px 13px}
+    .nav.nav-open .themes{padding:6px 4px}
+    .nav.nav-open .navcta{text-align:center}
+    .version-menu{margin-bottom:16px;border:1px solid var(--line2);border-radius:14px;background:#0f0f15;padding:10px;display:grid;gap:8px;max-height:420px;overflow:auto}
+    .version-menu[hidden],.version-detail[hidden],.release-list[hidden]{display:none!important}
+    .version-item{display:flex;justify-content:space-between;align-items:center;gap:14px;text-align:left;width:100%;background:#14141b;border:1px solid var(--line);border-radius:10px;color:var(--text);padding:13px 15px;cursor:pointer;font:inherit}
+    .version-item:hover{border-color:var(--accent)}
+    .version-item strong{display:block;font-size:13.5px}
+    .version-item small{display:block;color:var(--muted);font:10.5px var(--mono);margin-top:4px}
+    .version-kind{font:10px var(--mono);color:var(--accent-text);white-space:nowrap}
+    .version-detail{margin-bottom:16px}
+    .back-btn{margin-bottom:14px}
+    @media(max-width:560px){.version-item{flex-direction:column;align-items:flex-start;gap:6px}}
   </style>
 </head>
 <body>
@@ -281,7 +302,7 @@
   <header class="nav">
     <div class="wrap nav-in">
       <a class="brand" href="#top" aria-label="YTDL-TUI home"><span class="brand-icon">YT</span><span>YTDL<em>-TUI</em></span></a>
-      <nav class="navlinks" aria-label="Main navigation">
+      <nav class="navlinks" id="mainNav" aria-label="Main navigation">
         <button class="page-tab is-active" type="button" data-page-tab="home" role="tab" aria-selected="true">Home</button>
         <button class="page-tab" type="button" data-page-tab="features" role="tab" aria-selected="false">Features</button>
         <button class="page-tab" type="button" data-page-tab="formats" role="tab" aria-selected="false">Formats</button>
@@ -297,6 +318,7 @@
         <button class="version-chip" type="button" data-goto="downloads" title="Current release version"><span data-app-version>v15.0.2</span></button>
         <a class="navcta" href="https://github.com/sairajKhilariArch/YTDL-TUI" target="_blank" rel="noreferrer">GitHub ↗</a>
       </nav>
+      <button class="burger" id="menuBtn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mainNav"><span></span><span></span><span></span></button>
     </div>
   </header>
 
@@ -416,8 +438,11 @@
         </div>
         <div class="download-toolbar reveal">
           <div class="release-meta"><strong id="releaseVersion"><span data-app-version>v15.0.2</span> · direct downloads</strong><br><span id="releaseDate">Looking for published builds</span></div>
+          <button class="btn btn-secondary" id="versionMenuBtn" type="button" aria-expanded="false" aria-controls="versionMenu">&#9776; All versions</button>
           <a class="btn btn-secondary" href="https://github.com/sairajKhilariArch/YTDL-TUI/releases" target="_blank" rel="noreferrer">All releases ↗</a>
         </div>
+        <div class="version-menu" id="versionMenu" hidden></div>
+        <div class="version-detail" id="versionDetail" hidden></div>
         <div class="release-list" id="downloadGrid">
           <article class="release-group">
             <div class="release-empty">Open the latest release to see the available downloads for your system.</div>
@@ -515,6 +540,10 @@
           el.classList.add('visible');
         });
         document.title = PAGE_TITLES[id] || PAGE_TITLES.home;
+        var navBar = document.querySelector('.nav');
+        if (navBar) navBar.classList.remove('nav-open');
+        var burgerBtn = document.getElementById('menuBtn');
+        if (burgerBtn) { burgerBtn.setAttribute('aria-expanded', 'false'); burgerBtn.setAttribute('aria-label', 'Open menu'); }
         window.scrollTo(0, 0);
         if (push) {
           var target = '#' + id;
@@ -542,6 +571,17 @@
       });
       window.addEventListener('hashchange', function () { showPage(pageFromHash(), false); });
       showPage(pageFromHash(), false);
+
+      /* ---- top hamburger menu ---- */
+      var menuBtn = document.getElementById('menuBtn');
+      if (menuBtn) {
+        menuBtn.addEventListener('click', function () {
+          var nav = document.querySelector('.nav');
+          var open = nav.classList.toggle('nav-open');
+          menuBtn.setAttribute('aria-expanded', String(open));
+          menuBtn.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+        });
+      }
 
       /* ---- themes, mirroring the app's five palettes ---- */
       var themes = ['crimson', 'ocean', 'forest', 'amber', 'mono'];
@@ -982,6 +1022,59 @@
             });
           }
           renderReleases();
+
+          /* ---- downloads hamburger: all versions, one opens full width ---- */
+          var allVersions = releases.slice();
+          var versionMenu = document.getElementById('versionMenu');
+          var versionMenuBtn = document.getElementById('versionMenuBtn');
+          var versionDetail = document.getElementById('versionDetail');
+          var closeVersionMenu = function () {
+            if (versionMenu) versionMenu.hidden = true;
+            if (versionMenuBtn) versionMenuBtn.setAttribute('aria-expanded', 'false');
+          };
+          if (versionMenu) {
+            versionMenu.innerHTML = allVersions.length ? allVersions.map(function (rel, i) {
+              var dateText = rel.published_at
+                ? new Date(rel.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+                : 'Date unavailable';
+              return '<button type="button" class="version-item" data-version-index="' + i + '"><span><strong>' + escapeHtml(rel.tag_name || rel.name || 'Release') + '</strong><small>' + escapeHtml(rel.name || '') + ' \u00b7 ' + escapeHtml(dateText) + '</small></span><span class="version-kind">' + (isBranchBuild(rel) ? 'GUI build' : 'Stable') + ' \u00b7 ' + (Array.isArray(rel.assets) ? rel.assets.length : 0) + ' files</span></button>';
+            }).join('') : '<div class="release-empty">No versions found yet.</div>';
+          }
+          if (versionMenuBtn && versionMenu) {
+            versionMenuBtn.addEventListener('click', function () {
+              var open = versionMenu.hidden;
+              versionMenu.hidden = !open;
+              versionMenuBtn.setAttribute('aria-expanded', String(open));
+            });
+          }
+          if (versionMenu && versionDetail) {
+            versionMenu.addEventListener('click', function (event) {
+              var btn = event.target.closest ? event.target.closest('[data-version-index]') : null;
+              if (!btn) return;
+              var rel = allVersions[Number(btn.getAttribute('data-version-index'))];
+              if (!rel) return;
+              closeVersionMenu();
+              versionDetail.innerHTML = '<button type="button" class="btn btn-secondary back-btn" id="versionBackBtn">\u2190 Back to all versions</button>' + group(rel, rel === latest ? 0 : -1);
+              versionDetail.hidden = false;
+              grid.hidden = true;
+              var guiNow = document.getElementById('guiBuilds');
+              if (guiNow) guiNow.hidden = true;
+              var moreNow = document.getElementById('showMoreWrap');
+              if (moreNow) moreNow.hidden = true;
+              var backBtn = document.getElementById('versionBackBtn');
+              if (backBtn) {
+                backBtn.addEventListener('click', function () {
+                  versionDetail.hidden = true;
+                  versionDetail.innerHTML = '';
+                  grid.hidden = false;
+                  showAll = false;
+                  renderReleases();
+                  window.scrollTo(0, 0);
+                });
+              }
+              window.scrollTo(0, 0);
+            });
+          }
           status.innerHTML = 'Only files actually uploaded to GitHub Releases are shown. <a href="' + releasePage + '" target="_blank" rel="noreferrer">All release notes ↗</a>';
         } catch (error) {
           version.textContent = 'Browse published releases';
