@@ -1,6 +1,6 @@
 [package]
 name = "YTDL-TUI"
-version = "15.0.4"
+version = "15.0.5"
 edition = "2024"
 # The GUI is a separate package on its own branch; it is not part of this one.
 exclude = ["gui", "android-app"]
