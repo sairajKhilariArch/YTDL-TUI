@@ -32,7 +32,7 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 
 - One video, a playlist, a channel, several comma-separated links, or a plain search term.
 - Everything fetched starts selected; `Space` toggles an item, `A` selects all, `N` selects none.
-- The preview panel shows a thumbnail of the highlighted item; press `v` or click it to play the video in mpv, VLC or ffplay, or in the browser when no player is found.
+- The preview panel shows a thumbnail of the highlighted item; press `v` or click it to play the video in the built-in player (mpv).
 - Items are always downloaded one by one (`--no-playlist`), so a batch is exactly what you confirmed.
 
 ### Format and filenames
@@ -50,7 +50,7 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 - `Enter` pauses or resumes a job, `x` cancels it, `r` retries a finished one, `k` / `j` move it up or down the queue.
 - A paused or cancelled job keeps its partial `.part` file, so resuming continues from where it stopped.
 - Every row shows its latest progress line; the panel below shows the highlighted job's own log.
-- `v` plays the highlighted job in mpv, VLC or ffplay: the finished file, or the video link while it waits.
+- `v` plays the highlighted job in the built-in player: the finished file, or the video link while it waits.
 
 ### History (`h`)
 
