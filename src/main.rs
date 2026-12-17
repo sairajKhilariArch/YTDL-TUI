@@ -295,6 +295,15 @@ struct App {
     play: Arc<Mutex<PlaySlot>>,
     dirty: Arc<AtomicBool>,
 
+    // Scrollbars drawn this frame, the one the mouse is dragging, and the
+    // scroll positions of the lists without a highlight
+    scroll_areas: Vec<ScrollHit>,
+    dragging_scroll: Option<ScrollHit>,
+    estimate_offset: usize,
+    stats_offset: usize,
+    log_offset: usize,
+    log_for: usize,
+
     // Progress & Logs
     logs: Arc<Mutex<Vec<String>>>,
     fetch_done: Arc<AtomicBool>,
@@ -428,6 +437,12 @@ impl App {
                 state: PlayState::Idle,
             })),
             dirty: Arc::new(AtomicBool::new(false)),
+            scroll_areas: Vec::new(),
+            dragging_scroll: None,
+            estimate_offset: 0,
+            stats_offset: 0,
+            log_offset: usize::MAX,
+            log_for: usize::MAX,
 
             logs: Arc::new(Mutex::new(Vec::new())),
             fetch_done: Arc::new(AtomicBool::new(false)),
@@ -531,6 +546,16 @@ impl App {
                     && row < rect.y + rect.height
             })
             .map(|(_, action)| *action)
+    }
+
+    /// The scrollbar under a screen position, if there is one.
+    fn scroll_hit(&self, column: u16, row: u16) -> Option<ScrollHit> {
+        self.scroll_areas.iter().rev().copied().find(|hit| {
+            column >= hit.rect.x
+                && column < hit.rect.x + hit.rect.width
+                && row >= hit.rect.y
+                && row < hit.rect.y + hit.rect.height
+        })
     }
 }
 
@@ -1568,13 +1593,25 @@ fn move_selection(app: &mut App, forward: bool) {
                     next_index(app.monitor_pending_selected, total, forward);
             }
         }
+        AppState::Estimate => {
+            app.estimate_offset = if forward {
+                app.estimate_offset.saturating_add(1)
+            } else {
+                app.estimate_offset.saturating_sub(1)
+            };
+        }
+        AppState::Stats => {
+            app.stats_offset = if forward {
+                app.stats_offset.saturating_add(1)
+            } else {
+                app.stats_offset.saturating_sub(1)
+            };
+        }
         AppState::InputQuery
         | AppState::FetchingMetadata
         | AppState::InputCustomFolder
         | AppState::MonitorInput
-        | AppState::ProfileName
-        | AppState::Stats
-        | AppState::Estimate => {}
+        | AppState::ProfileName => {}
     }
 }
 
@@ -1606,6 +1643,125 @@ fn set_option_index(app: &mut App, index: usize) {
     }
 }
 
+/// How many entries the option screen on show has.
+fn option_total(app: &App) -> usize {
+    match app.state {
+        AppState::SelectFolderStructure => app.folder_structures.len(),
+        AppState::SelectPrefixOption => app.prefix_options.len(),
+        AppState::SelectExtrasOption => app.extras_options.len(),
+        AppState::SelectFormat => app.formats.len(),
+        AppState::SelectQuality => app.qualities.len(),
+        AppState::SelectVideoCodec => app.vcodec_options.len(),
+        AppState::SelectAudioCodec => app.acodec_options.len(),
+        AppState::SelectCookies => COOKIE_OPTIONS.len(),
+        _ => 0,
+    }
+}
+
+/// Moves the highlight of the current list to one item, like dragging its
+/// scrollbar. The index is clamped to the list.
+fn set_selection(app: &mut App, index: usize) {
+    match app.state {
+        AppState::SelectDirectory => {
+            let total = app.dir_entries.len();
+            if total > 0 {
+                app.dir_selected_index = index.min(total - 1);
+            }
+        }
+        AppState::SelectVideos => {
+            let total = app
+                .fetched_videos
+                .lock()
+                .map(|videos| videos.len())
+                .unwrap_or(0);
+            if total > 0 {
+                app.video_selected_index = index.min(total - 1);
+            }
+        }
+        AppState::SelectFolderStructure
+        | AppState::SelectPrefixOption
+        | AppState::SelectExtrasOption
+        | AppState::SelectFormat
+        | AppState::SelectQuality
+        | AppState::SelectVideoCodec
+        | AppState::SelectAudioCodec
+        | AppState::SelectCookies => {
+            let total = option_total(app);
+            if total > 0 {
+                set_option_index(app, index.min(total - 1));
+            }
+        }
+        AppState::Queue => {
+            let total = app.queue.lock().map(|state| state.jobs.len()).unwrap_or(0);
+            if total > 0 {
+                app.queue_selected = index.min(total - 1);
+            }
+        }
+        AppState::History => {
+            let total = filtered_history(app).len();
+            if total > 0 {
+                app.history_selected = index.min(total - 1);
+            }
+        }
+        AppState::Prefs => {
+            let total = prefs_rows(app).len();
+            if total > 0 {
+                app.prefs_selected = index.min(total - 1);
+            }
+        }
+        AppState::Shortcuts => {
+            let last = prefs::Shortcut::ALL.len().saturating_sub(1);
+            app.shortcut_selected = index.min(last);
+        }
+        AppState::Monitor => {
+            if app.monitor_view == 0 {
+                let total = app.feeds.len();
+                if total > 0 {
+                    app.monitor_selected = index.min(total - 1);
+                }
+            } else {
+                let total = app
+                    .feeds
+                    .get(app.monitor_selected)
+                    .map(|feed| feed.pending.len())
+                    .unwrap_or(0);
+                if total > 0 {
+                    app.monitor_pending_selected = index.min(total - 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Moves the list behind a scrollbar to where the mouse points on its track.
+fn apply_scroll_to(app: &mut App, hit: ScrollHit, row: u16) {
+    let span = hit.height.saturating_sub(1).max(1);
+    let pos = (row.saturating_sub(hit.rect.y) as usize).min(span);
+    let max_start = hit.total.saturating_sub(hit.height);
+    match hit.target {
+        ScrollTarget::Selection => {
+            let index = pos * hit.total.saturating_sub(1) / span;
+            set_selection(app, index);
+        }
+        ScrollTarget::Estimate => {
+            app.estimate_offset = pos * max_start / span;
+        }
+        ScrollTarget::Stats => {
+            app.stats_offset = pos * max_start / span;
+        }
+        ScrollTarget::JobLog => {
+            let start = pos * max_start / span;
+            app.log_offset = if start >= max_start {
+                usize::MAX
+            } else {
+                start
+            };
+        }
+    }
+    app.dirty.store(true, Ordering::Relaxed);
+}
+
 fn set_all_selected(app: &mut App, selected: bool) {
     if let Ok(mut videos) = app.fetched_videos.lock() {
         for video in videos.iter_mut() {
@@ -1626,11 +1782,30 @@ fn open_cookies(app: &mut App) {
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
     match mouse.kind {
         MouseEventKind::Moved => app.hovered = app.hit(mouse.column, mouse.row),
-        MouseEventKind::ScrollUp => move_selection(app, false),
-        MouseEventKind::ScrollDown => move_selection(app, true),
+        MouseEventKind::ScrollUp => {
+            move_selection(app, false);
+            app.dirty.store(true, Ordering::Relaxed);
+        }
+        MouseEventKind::ScrollDown => {
+            move_selection(app, true);
+            app.dirty.store(true, Ordering::Relaxed);
+        }
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(action) = app.hit(mouse.column, mouse.row) {
+            if let Some(hit) = app.scroll_hit(mouse.column, mouse.row) {
+                app.dragging_scroll = Some(hit);
+                apply_scroll_to(app, hit, mouse.row);
+            } else if let Some(action) = app.hit(mouse.column, mouse.row) {
                 run_action(app, action);
+            }
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if let Some(hit) = app.dragging_scroll {
+                apply_scroll_to(app, hit, mouse.row);
+            }
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            if app.dragging_scroll.take().is_some() {
+                app.dirty.store(true, Ordering::Relaxed);
             }
         }
         MouseEventKind::Down(MouseButton::Right) => run_action(app, Action::Back),
@@ -2414,9 +2589,40 @@ fn border_colour() -> Color {
     prefs::palette().border
 }
 
+/// Which list a scrollbar moves when it is clicked or dragged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScrollTarget {
+    /// The highlighted list on the current screen.
+    Selection,
+    /// The size estimate list.
+    Estimate,
+    /// The statistics list.
+    Stats,
+    /// The selected job log on the queue screen.
+    JobLog,
+}
+
+/// A scrollbar drawn this frame: where it sits and what it covers.
+#[derive(Clone, Copy, Debug)]
+struct ScrollHit {
+    rect: Rect,
+    total: usize,
+    height: usize,
+    target: ScrollTarget,
+}
+
+/// How a list fills its panel: either the highlight anchors the view, or a
+/// saved offset for lists without a highlight.
+#[derive(Clone, Copy)]
+enum RowView {
+    Selected(Option<usize>),
+    Offset { offset: usize, target: ScrollTarget },
+}
+
 /// Clickable areas collected while rendering one frame.
 struct UiHits {
     areas: Vec<(Rect, Action)>,
+    scrolls: Vec<ScrollHit>,
     hovered: Option<Action>,
 }
 
@@ -2938,7 +3144,7 @@ fn render_rows(
     title: String,
     right_title: Option<String>,
     rows: Vec<Line<'static>>,
-    selected: Option<usize>,
+    view: RowView,
     ui: &mut UiHits,
 ) {
     let mut block = panel(title);
@@ -2953,6 +3159,19 @@ fn render_rows(
     }
     let inner = block.inner(area);
     let total = rows.len();
+    let height = (inner.height as usize).max(1);
+    let (selected, start) = match view {
+        RowView::Selected(selected) => {
+            let start = if total == 0 {
+                0
+            } else {
+                window(selected.unwrap_or(0), total, height).0
+            };
+            (selected, start)
+        }
+        RowView::Offset { offset, .. } => (None, offset.min(total.saturating_sub(height))),
+    };
+    let end = (start + height).min(total);
 
     let mut items: Vec<ListItem> = Vec::new();
     if total == 0 {
@@ -2961,8 +3180,6 @@ fn render_rows(
             Style::default().fg(muted()),
         ))));
     } else {
-        let sel = selected.unwrap_or(0);
-        let (start, end) = window(sel, total, (inner.height as usize).max(1));
         // Only the visible rows are turned into list items; the caller may
         // hand over every row, and building items for rows nobody sees
         // is pure waste on a long list.
@@ -2997,23 +3214,33 @@ fn render_rows(
     f.render_widget(List::new(items).block(block), area);
 
     // A slim scroll thumb on the right edge when the list is longer
-    // than the panel, so it is obvious there is more below.
-    let height = (inner.height as usize).max(1);
+    // than the panel, so it is obvious there is more below. It can be
+    // clicked and dragged with the mouse.
     if total > height {
-        let sel = selected.unwrap_or(0);
-        let (start, _) = window(sel, total, height);
         let mut state =
             ScrollbarState::new(total).position(start).viewport_content_length(height);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .thumb_style(Style::default().fg(accent()));
-        f.render_stateful_widget(
-            scrollbar,
-            area.inner(&Margin {
-                vertical: 1,
-                horizontal: 0,
-            }),
-            &mut state,
-        );
+        let track_area = area.inner(&Margin {
+            vertical: 1,
+            horizontal: 0,
+        });
+        f.render_stateful_widget(scrollbar, track_area, &mut state);
+        let track = Rect {
+            x: track_area.x + track_area.width.saturating_sub(1),
+            y: track_area.y,
+            width: 1,
+            height: track_area.height,
+        };
+        ui.scrolls.push(ScrollHit {
+            rect: track,
+            total,
+            height,
+            target: match view {
+                RowView::Selected(_) => ScrollTarget::Selection,
+                RowView::Offset { target, .. } => target,
+            },
+        });
     }
 }
 
@@ -3060,7 +3287,7 @@ fn render_options(
         title.to_string(),
         Some(right),
         rows,
-        Some(selected),
+        RowView::Selected(Some(selected)),
         ui,
     );
 
@@ -3193,6 +3420,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
 
     let mut ui_hits = UiHits {
         areas: Vec::new(),
+        scrolls: Vec::new(),
         hovered: app.hovered,
     };
     render_top_bar(f, chunks[0], app, &mut ui_hits);
@@ -3233,7 +3461,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 title,
                 Some(format!("{} folders", total)),
                 rows,
-                selected,
+                RowView::Selected(selected),
                 &mut ui_hits,
             );
         }
@@ -3303,7 +3531,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 format!(" {} matching entries ", total),
                 Some(format!("{} in history", app.history.len())),
                 rows,
-                selected,
+                RowView::Selected(selected),
                 &mut ui_hits,
             );
         }
@@ -3385,7 +3613,11 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
             f.render_widget(info, parts[1]);
         }
         AppState::SelectVideos => {
-            ensure_preview(app);
+            // While a scrollbar is dragged the highlight moves fast, so the
+            // preview waits for the video the mouse stops on.
+            if app.dragging_scroll.is_none() {
+                ensure_preview(app);
+            }
             let mut rows: Vec<Line<'static>> = Vec::new();
             let mut total = 0usize;
             let mut selected_count = 0usize;
@@ -3456,7 +3688,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     title,
                     right,
                     rows,
-                    selected,
+                    RowView::Selected(selected),
                     &mut ui_hits,
                 );
                 render_video_preview(
@@ -3481,7 +3713,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     title,
                     right,
                     rows,
-                    selected,
+                    RowView::Selected(selected),
                     &mut ui_hits,
                 );
                 render_video_preview(
@@ -3650,13 +3882,21 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 };
                 (rows, total)
             };
+            let inner_height = body.height.saturating_sub(2) as usize;
+            let offset = app
+                .estimate_offset
+                .min(rows.len().saturating_sub(inner_height));
+            app.estimate_offset = offset;
             render_rows(
                 f,
                 body,
                 format!(" Estimated size · {} ", plan.summary(&choice)),
                 Some(total),
                 rows,
-                None,
+                RowView::Offset {
+                    offset,
+                    target: ScrollTarget::Estimate,
+                },
                 &mut ui_hits,
             );
         }
@@ -3739,17 +3979,13 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     .jobs
                     .get(app.queue_selected)
                     .map(|job| Arc::clone(&job.log));
-                let (log_rows, log_lines) = match selected_log {
+                let log_rows: Vec<Line<'static>> = match selected_log {
                     Some(log) => {
                         let lines = log.lock().unwrap_or_else(|e| e.into_inner());
-                        // The log panel shows the last screenful; reading more
-                        // rows than fit is wasted work on every frame.
-                        let visible = (body.height.saturating_sub(4) as usize * 45 / 100).max(1);
-                        let rows: Vec<Line<'static>> = lines
+                        // Every line is kept so the scrollbar can reach the
+                        // oldest ones; the list draws only the visible rows.
+                        lines
                             .iter()
-                            .rev()
-                            .take(visible)
-                            .rev()
                             .map(|line| {
                                 let style = if line.starts_with("ERR:") {
                                     Style::default().fg(accent())
@@ -3764,11 +4000,11 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                                 };
                                 Line::from(Span::styled(line.clone(), style))
                             })
-                            .collect();
-                        (rows, lines.len())
+                            .collect()
                     }
-                    None => (Vec::new(), 0),
+                    None => Vec::new(),
                 };
+                let log_lines = log_rows.len();
 
                 (
                     rows,
@@ -3829,16 +4065,30 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 ),
                 Some(format!("{} done · {} failed", done, failed)),
                 rows,
-                selected,
+                RowView::Selected(selected),
                 &mut ui_hits,
             );
+            if app.log_for != app.queue_selected {
+                app.log_for = app.queue_selected;
+                app.log_offset = usize::MAX;
+            }
+            let log_height = parts[2].height.saturating_sub(2) as usize;
+            let log_max = log_rows.len().saturating_sub(log_height);
+            let log_offset = if app.log_offset == usize::MAX {
+                log_max
+            } else {
+                app.log_offset.min(log_max)
+            };
             render_rows(
                 f,
                 parts[2],
                 " Selected job log ".to_string(),
                 Some(format!("{} lines", log_lines)),
                 log_rows,
-                None,
+                RowView::Offset {
+                    offset: log_offset,
+                    target: ScrollTarget::JobLog,
+                },
                 &mut ui_hits,
             );
         }
@@ -3875,7 +4125,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 format!(" Preferences · saved to {} ", prefs::path().display()),
                 Some(format!("{}/{}", selected.unwrap_or(0) + 1, total)),
                 rows,
-                selected,
+                RowView::Selected(selected),
                 &mut ui_hits,
             );
             let note = if app.prefs_note.is_empty() {
@@ -3930,7 +4180,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 title,
                 Some(format!("{}/{}", selected + 1, total)),
                 rows,
-                Some(selected),
+                RowView::Selected(Some(selected)),
                 &mut ui_hits,
             );
             let note = if app.prefs_note.is_empty() {
@@ -4039,7 +4289,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                         "Enter checks".to_string()
                     }),
                     rows,
-                    selected,
+                    RowView::Selected(selected),
                     &mut ui_hits,
                 );
             } else {
@@ -4088,7 +4338,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     ),
                     Some(format!("{} new", total)),
                     rows,
-                    selected,
+                    RowView::Selected(selected),
                     &mut ui_hits,
                 );
             }
@@ -4131,13 +4381,18 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
         AppState::Stats => {
             let rows = stats_lines(app);
             let total = rows.len();
+            let inner_height = body.height.saturating_sub(2) as usize;
+            app.stats_offset = app.stats_offset.min(total.saturating_sub(inner_height));
             render_rows(
                 f,
                 body,
                 " Download statistics ".to_string(),
                 Some(format!("{} lines", total)),
                 rows,
-                None,
+                RowView::Offset {
+                    offset: app.stats_offset,
+                    target: ScrollTarget::Stats,
+                },
                 &mut ui_hits,
             );
         }
@@ -4145,6 +4400,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
 
     render_footer(f, chunks[2], app, &mut ui_hits);
     app.hit_areas = ui_hits.areas;
+    app.scroll_areas = ui_hits.scrolls;
 }
 
 // ---------------------------------------------------------------------------

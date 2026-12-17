@@ -343,6 +343,7 @@ Everything is clickable:
 | Click a button at the bottom right | `back`, `fetch`, `all`, `none`, `continue`, `use folder`, `quit`, `exit` |
 | Click a chip in the top bar | open statistics, preferences or the watch list (the letter shown is its current key) |
 | Scroll wheel | move through the list, or scroll the log while downloading |
+| Scroll bar | click or drag it to move through a long list |
 | Right-click | go back one step (never while downloading) |
 
 Hovering highlights a row or button, so you can see what a click will do.

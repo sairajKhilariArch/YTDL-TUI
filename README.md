@@ -86,7 +86,7 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 ### Interface
 
 - Step bar, one-line explanations on every option screen, item counters, a per-file and a batch progress bar, and a live log.
-- Mouse support: click a row to highlight it and again to open it, click the footer buttons or the `s stats` / `p prefs` / `m watch` chips in the top bar, scroll lists, right-click to go back.
+- Mouse support: click a row to highlight it and again to open it, click or drag scrollbars to move through long lists, click the footer buttons or the `s stats` / `p prefs` / `m watch` chips in the top bar, scroll lists, right-click to go back.
 
 ## Requirements
 
