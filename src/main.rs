@@ -153,6 +153,7 @@ enum Action {
     PlayerSpeedUp,
     PlayerQualityDown,
     PlayerQualityUp,
+    ViewCycle,
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +247,17 @@ fn thumbnail_from_json(parsed: &YtDlpJson) -> String {
     parsed.thumbnail.clone().unwrap_or_default()
 }
 
+pub const VIEW_MODES: [&str; 8] = [
+    "list",
+    "detail",
+    "tiles",
+    "content",
+    "small icon",
+    "medium icon",
+    "large icon",
+    "like youtube",
+];
+
 struct App {
     state: AppState,
 
@@ -296,6 +308,7 @@ struct App {
     seek_bar: Option<Rect>,
     dragging_seek: bool,
     dirty: Arc<AtomicBool>,
+    view_mode: usize,
 
     // Scrollbars drawn this frame, the one the mouse is dragging, and the
     // scroll positions of the lists without a highlight
@@ -439,6 +452,7 @@ impl App {
             seek_bar: None,
             dragging_seek: false,
             dirty: Arc::new(AtomicBool::new(false)),
+            view_mode: prefs.view_mode.min(VIEW_MODES.len() - 1),
             scroll_areas: Vec::new(),
             dragging_scroll: None,
             estimate_offset: 0,
@@ -691,6 +705,14 @@ fn run_app<B: ratatui::backend::Backend>(
                     ) {
                         app.deps_open = false;
                     }
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
+                    continue;
+                }
+
+                if key.code == KeyCode::Char('V') {
+                    run_action(app, Action::ViewCycle);
                     record_finished_jobs(app);
                     poll_monitor(app);
                     terminal.draw(|f| ui(f, app))?;
@@ -2136,6 +2158,12 @@ fn run_action(app: &mut App, action: Action) {
                 player.quality_by(1);
             }
         }
+        Action::ViewCycle => {
+            app.view_mode = (app.view_mode + 1) % VIEW_MODES.len();
+            app.prefs.view_mode = app.view_mode;
+            prefs::save(&app.prefs);
+            app.dirty.store(true, Ordering::Relaxed);
+        }
         Action::MonitorAdd => {
             app.monitor_input.clear();
             app.state = AppState::MonitorInput;
@@ -3077,6 +3105,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
             ("↑↓", "move"),
             ("Space", "toggle"),
             ("v", "play preview"),
+            ("V", "view"),
             ("A", "all"),
             ("N", "none"),
             ("Enter", "confirm"),
@@ -3100,6 +3129,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         AppState::Queue => &[
             ("↑↓", "select"),
             ("Enter", "pause/resume"),
+            ("V", "view"),
             ("v", "play"),
             ("x", "cancel"),
             ("r", "retry"),
@@ -3110,6 +3140,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         AppState::History => &[
             ("↑↓", "select"),
             ("Enter", "open folder"),
+            ("V", "view"),
             ("^P", "play"),
             ("^R", "re-download"),
             ("^T", "retry failed"),
@@ -3170,6 +3201,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
             ("all", Action::SelectAll),
             ("none", Action::SelectNone),
             ("play", Action::PlayPreview),
+            ("view", Action::ViewCycle),
             ("back", Action::Back),
             ("continue", Action::Confirm),
         ],
@@ -3188,6 +3220,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         AppState::Queue => vec![
             ("pause", Action::Confirm),
             ("play", Action::PlayPreview),
+            ("view", Action::ViewCycle),
             ("cancel", Action::Cancel),
             ("retry", Action::Retry),
             ("up", Action::MoveUp),
@@ -3199,6 +3232,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         AppState::History => vec![
             ("open folder", Action::HistoryOpen),
             ("play", Action::PlayPreview),
+            ("view", Action::ViewCycle),
             ("re-download", Action::HistoryRetry),
             ("retry failed", Action::HistoryRetryFailed),
             ("filter", Action::HistoryFilter),
@@ -3829,24 +3863,44 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 total = videos.len();
                 selected_count = videos.iter().filter(|v| v.selected).count();
                 selected_video = videos.get(app.video_selected_index).cloned();
+                let mode = app.view_mode;
                 rows = videos
                     .iter()
                     .map(|video| {
-                        Line::from(vec![
-                            Span::styled(
-                                if video.selected { "✓ " } else { "· " },
-                                Style::default().fg(if video.selected { ok_colour() } else { muted() }),
-                            ),
-                            Span::styled(video.title.clone(), Style::default().fg(text_colour())),
-                            Span::styled(
+                        let prefix = match mode {
+                            2 => "",
+                            4 => "■ ",
+                            5 => "■■ ",
+                            6 => "■■■ ",
+                            7 => "▶ ",
+                            _ => "",
+                        };
+                        let mut spans = Vec::new();
+                        spans.push(Span::styled(
+                            if video.selected { "✓ " } else { "· " },
+                            Style::default().fg(if video.selected { ok_colour() } else { muted() }),
+                        ));
+                        if !prefix.is_empty() {
+                            spans.push(Span::styled(prefix.to_string(), Style::default().fg(accent())));
+                        }
+                        spans.push(Span::styled(video.title.clone(), Style::default().fg(text_colour())));
+                        if mode == 1 || mode == 3 {
+                            spans.push(Span::styled(
                                 format!("   {}", video.uploader),
                                 Style::default().fg(muted()),
-                            ),
-                            Span::styled(
+                            ));
+                            spans.push(Span::styled(
                                 format!("  {}", video.duration),
                                 Style::default().fg(accent_soft()),
-                            ),
-                        ])
+                            ));
+                        }
+                        if mode == 1 {
+                            spans.push(Span::styled(
+                                format!("  {}", video.url),
+                                Style::default().fg(muted()),
+                            ));
+                        }
+                        Line::from(spans)
                     })
                     .collect();
             }

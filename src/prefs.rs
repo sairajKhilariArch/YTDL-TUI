@@ -245,6 +245,8 @@ pub struct Prefs {
     pub workers: usize,
     pub shortcuts: Shortcuts,
     pub profiles: Vec<Profile>,
+    /// Selected list view mode.
+    pub view_mode: usize,
 }
 
 impl Default for Prefs {
@@ -260,6 +262,7 @@ impl Default for Prefs {
             workers: 3,
             shortcuts: Shortcuts::default(),
             profiles: Vec::new(),
+            view_mode: 0,
         }
     }
 }
