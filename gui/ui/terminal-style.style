@@ -1,0 +1,41 @@
+// Terminal-inspired style for YTDL-TUI desktop and Android
+
+// Base colors matching the TUI terminal theme
+background: #0e0e13;
+primary-text: #f6f4f4;
+muted-text: #8a8695;
+accent: #ff9ba0;
+success: #a9a9d1;
+
+// Job row alternate background
+job-row-odd: #15151c;
+job-row-even: #1e1e26;
+
+// Border colors
+border-active: #262430;
+border-inactive: #1a1a20;
+
+// Link/Input colors
+input-bg: #1e1e28;
+input-text: #e8e5ef;
+
+// Status colors
+status-ok: #a9a9d1;
+status-warning: #ffc4a8;
+status-error: #ff9ba0;
+
+// Progress bar
+progress-bg: #1e1e28;
+progress-fg: #8a8695;
+
+// Widget specific
+button-bg: #1e1e28;
+button-hover: #2a2a3a;
+button-text: #f6f4f4;
+
+checkbox-bg: #1e1e28;
+checkbox-fg: #8a8695;
+
+// Text selection
+selection-bg: #262430;
+selection-fg: #f6f4f4;
