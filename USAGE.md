@@ -236,6 +236,7 @@ The header reads `Queue · 4 jobs · 2 running (max 3)`: jobs run in parallel up
 | --- | --- |
 | `↑` / `↓` | move the cursor |
 | `Enter` | pause a queued or running job, resume a paused one, retry a finished one |
+| `v` | play the highlighted job: its file when it is done, otherwise the video link |
 | `x` | cancel the highlighted job |
 | `r` | retry it: it goes back into the queue where it sits |
 | `k` / `j` | move it up / down the queue |
@@ -244,7 +245,7 @@ The header reads `Queue · 4 jobs · 2 running (max 3)`: jobs run in parallel up
 
 Pausing or cancelling stops that job's `yt-dlp` process and keeps its partial `.part` file; resuming continues from it where the server honours range requests (YouTube does). The lower panel shows the highlighted job's own log, and every row carries its last progress line, its error, or the file it wrote.
 
-The footer buttons do the same with the mouse: `pause`, `cancel`, `retry`, `up`, `down`, `-`, `+`, `back`.
+The footer buttons do the same with the mouse: `pause`, `play`, `cancel`, `retry`, `up`, `down`, `-`, `+`, `back`.
 
 Finished jobs are written to the history as they complete, so nothing is lost when the app closes. The queue itself lives only for the session.
 
@@ -257,6 +258,7 @@ Press `h` (or click the `history` chip) to see everything the queue has finished
 | type anything | filter by title, file path or folder |
 | `↑` / `↓` | move the cursor |
 | `Enter` | open the record's folder in your file manager |
+| `Ctrl+P` | play the highlighted video: the downloaded file when it is still on disk, otherwise the original link |
 | `Ctrl+R` | queue that download again with the settings it used |
 | `Tab` | cycle the list between `all`, `downloaded` and `failed` |
 | `Ctrl+T` | queue every failed download again |

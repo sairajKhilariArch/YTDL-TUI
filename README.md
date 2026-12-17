@@ -50,12 +50,13 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 - `Enter` pauses or resumes a job, `x` cancels it, `r` retries a finished one, `k` / `j` move it up or down the queue.
 - A paused or cancelled job keeps its partial `.part` file, so resuming continues from where it stopped.
 - Every row shows its latest progress line; the panel below shows the highlighted job's own log.
+- `v` plays the highlighted job in mpv, VLC or ffplay: the finished file, or the video link while it waits.
 
 ### History (`h`)
 
 - Every finished job is recorded with the file it wrote or the error it hit.
 - Type to search titles, paths and folders; `Tab` cycles all / downloaded / failed.
-- `Enter` opens the download folder, `Ctrl+R` queues the entry again with its original settings, `Ctrl+T` re-queues every failed entry, `Delete` forgets the record without touching the file.
+- `Enter` opens the download folder, `Ctrl+P` plays the downloaded file (or the link when the file is gone), `Ctrl+R` queues the entry again with its original settings, `Ctrl+T` re-queues every failed entry, `Delete` forgets the record without touching the file.
 
 ### Watch list (`m`)
 
