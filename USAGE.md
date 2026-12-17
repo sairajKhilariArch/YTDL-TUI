@@ -175,7 +175,7 @@ Type or paste one of:
 | `Enter` | continue with the selected items |
 | `Esc` | back to input |
 
-The preview panel beside the list shows a thumbnail for the highlighted item. Press `v` or click the panel to play the video in mpv, VLC or ffplay (which comes with FFmpeg). When no player is found, the link opens in your default browser. Playback never downloads a file.
+The preview panel beside the list shows a thumbnail for the highlighted item. Press `v` or click the panel to play the video in the built-in player, which runs mpv beside the terminal. mpv is found on `PATH` or next to the app; when it is missing the app downloads a managed copy on Windows. Playback never downloads a file. The player has volume (+/-), speed (+/-), quality selection, a progress bar you can click to seek, and previous/next buttons.
 
 Every fetched item starts selected.
 

@@ -9,6 +9,7 @@ mod stats;
 mod watch;
 
 mod engine;
+mod player;
 
 use engine::*;
 
@@ -58,7 +59,7 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs,
-    process::{Command, Stdio},
+    process::Command,
     io,
     sync::{
         Arc, Mutex,
@@ -102,6 +103,8 @@ enum AppState {
     MonitorInput,
     /// Session and lifetime download statistics.
     Stats,
+    /// In-app video player.
+    Player,
 }
 
 /// Something on screen the user can click.
@@ -139,6 +142,17 @@ enum Action {
     MonitorAdd,
     MonitorDownload,
     MonitorView,
+    PlayerPrev,
+    PlayerNext,
+    PlayerPlayPause,
+    PlayerBack10,
+    PlayerForward10,
+    PlayerVolumeDown,
+    PlayerVolumeUp,
+    PlayerSpeedDown,
+    PlayerSpeedUp,
+    PlayerQualityDown,
+    PlayerQualityUp,
 }
 
 #[derive(Clone, Debug)]
@@ -216,21 +230,6 @@ struct PreviewSlot {
     state: PreviewState,
 }
 
-/// What the external player is doing for the highlighted video.
-#[derive(Clone)]
-enum PlayState {
-    Idle,
-    Starting,
-    Playing(String),
-    Failed(String),
-}
-
-/// Playback state and the video link it belongs to.
-struct PlaySlot {
-    key: String,
-    state: PlayState,
-}
-
 /// Picks the widest thumbnail yt-dlp reported for one item, if any.
 fn thumbnail_from_json(parsed: &YtDlpJson) -> String {
     if let Some(list) = &parsed.thumbnails {
@@ -291,8 +290,11 @@ struct App {
     preview_key: String,
     preview_cache: HashMap<String, PreviewImage>,
 
-    // Playback of the highlighted video in an external player
-    play: Arc<Mutex<PlaySlot>>,
+    // In-app video player
+    player: Option<player::Player>,
+    player_return: AppState,
+    seek_bar: Option<Rect>,
+    dragging_seek: bool,
     dirty: Arc<AtomicBool>,
 
     // Scrollbars drawn this frame, the one the mouse is dragging, and the
@@ -432,10 +434,10 @@ impl App {
             })),
             preview_key: String::new(),
             preview_cache: HashMap::new(),
-            play: Arc::new(Mutex::new(PlaySlot {
-                key: String::new(),
-                state: PlayState::Idle,
-            })),
+            player: None,
+            player_return: AppState::Queue,
+            seek_bar: None,
+            dragging_seek: false,
             dirty: Arc::new(AtomicBool::new(false)),
             scroll_areas: Vec::new(),
             dragging_scroll: None,
@@ -531,6 +533,7 @@ impl App {
             AppState::Monitor => self.panel_return,
             AppState::MonitorInput => AppState::Monitor,
             AppState::Stats => self.panel_return,
+            AppState::Player => self.player_return,
         };
     }
 
@@ -687,6 +690,72 @@ fn run_app<B: ratatui::backend::Backend>(
                         KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ') | KeyCode::Char('q')
                     ) {
                         app.deps_open = false;
+                    }
+                    record_finished_jobs(app);
+                    poll_monitor(app);
+                    terminal.draw(|f| ui(f, app))?;
+                    continue;
+                }
+
+                if app.state == AppState::Player {
+                    match key.code {
+                        KeyCode::Esc => close_player(app),
+                        KeyCode::Char(' ') | KeyCode::Enter => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.toggle_pause();
+                            }
+                        }
+                        KeyCode::Left => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.seek_by(-10.0);
+                            }
+                        }
+                        KeyCode::Right => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.seek_by(10.0);
+                            }
+                        }
+                        KeyCode::Up => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.volume_by(5.0);
+                            }
+                        }
+                        KeyCode::Down => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.volume_by(-5.0);
+                            }
+                        }
+                        KeyCode::Char('-') | KeyCode::Char('_') => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.speed_by(-0.25);
+                            }
+                        }
+                        KeyCode::Char('+') | KeyCode::Char('=') => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.speed_by(0.25);
+                            }
+                        }
+                        KeyCode::Char('[') | KeyCode::Char('{') => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.quality_by(-1);
+                            }
+                        }
+                        KeyCode::Char(']') | KeyCode::Char('}') => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.quality_by(1);
+                            }
+                        }
+                        KeyCode::Char('b') | KeyCode::Char('B') => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.previous();
+                            }
+                        }
+                        KeyCode::Char('n') | KeyCode::Char('N') => {
+                            if let Some(player) = app.player.as_ref() {
+                                player.next();
+                            }
+                        }
+                        _ => {}
                     }
                     record_finished_jobs(app);
                     poll_monitor(app);
@@ -1001,7 +1070,8 @@ fn confirm_state(app: &mut App) -> bool {
         | AppState::Queue
         | AppState::History
         | AppState::Monitor
-        | AppState::Stats => {}
+        | AppState::Stats
+        | AppState::Player => {}
     }
 
     false
@@ -1386,6 +1456,104 @@ fn open_history(app: &mut App) {
     app.state = AppState::History;
 }
 
+fn open_player(app: &mut App, entries: Vec<player::Entry>, start: usize) {
+    if entries.is_empty() {
+        return;
+    }
+    if let Some(player) = app.player.take() {
+        player.stop();
+    }
+    let ytdlp = engine::YTDLP_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::path::PathBuf::from("yt-dlp"));
+    let player = player::Player::spawn(entries, start, std::sync::Arc::clone(&app.dirty), app.cookie_choice, ytdlp);
+    app.player = Some(player);
+    app.player_return = app.state;
+    app.state = AppState::Player;
+    app.seek_bar = None;
+    app.dragging_seek = false;
+}
+
+fn close_player(app: &mut App) {
+    if let Some(player) = app.player.take() {
+        player.stop();
+    }
+    app.seek_bar = None;
+    app.dragging_seek = false;
+    app.state = app.player_return;
+}
+
+fn play_preview(app: &mut App) {
+    let video = app
+        .fetched_videos
+        .lock()
+        .ok()
+        .and_then(|videos| videos.get(app.video_selected_index).cloned());
+    let Some(video) = video else {
+        return;
+    };
+    if video.url.is_empty() {
+        return;
+    }
+    let entry = player::Entry {
+        title: video.title,
+        url: video.url,
+        file: None,
+    };
+    open_player(app, vec![entry], 0);
+}
+
+fn play_history(app: &mut App) {
+    let indices = filtered_history(app);
+    let Some(&index) = indices.get(app.history_selected) else {
+        return;
+    };
+    let entry = app.history[index].clone();
+    let file = if entry.ok && !entry.path.is_empty() && std::path::Path::new(&entry.path).is_file() {
+        Some(std::path::PathBuf::from(&entry.path))
+    } else {
+        None
+    };
+    let url = if file.is_none() {
+        entry.url.clone()
+    } else {
+        String::new()
+    };
+    if file.is_none() && url.is_empty() {
+        return;
+    }
+    let player_entry = player::Entry {
+        title: entry.title,
+        url,
+        file,
+    };
+    open_player(app, vec![player_entry], 0);
+}
+
+fn play_queue_job(app: &mut App) {
+    let (title, url, output) = {
+        let Ok(state) = app.queue.lock() else {
+            return;
+        };
+        let Some(job) = state.jobs.get(app.queue_selected) else {
+            return;
+        };
+        (job.spec.title.clone(), job.spec.url.clone(), job.output.clone())
+    };
+    let file = output.filter(|path| path.is_file());
+    let final_url = if file.is_none() { url } else { String::new() };
+    if file.is_none() && final_url.is_empty() {
+        return;
+    }
+    let player_entry = player::Entry {
+        title,
+        url: final_url,
+        file,
+    };
+    open_player(app, vec![player_entry], 0);
+}
+
 fn history_open_folder(app: &mut App) {
     let Some(index) = filtered_history(app).get(app.history_selected).copied() else {
         return;
@@ -1623,7 +1791,8 @@ fn move_selection(app: &mut App, forward: bool) {
         | AppState::FetchingMetadata
         | AppState::InputCustomFolder
         | AppState::MonitorInput
-        | AppState::ProfileName => {}
+        | AppState::ProfileName
+        | AppState::Player => {}
     }
 }
 
@@ -1803,7 +1972,20 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             app.dirty.store(true, Ordering::Relaxed);
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(hit) = app.scroll_hit(mouse.column, mouse.row) {
+            if app.state == AppState::Player
+                && let Some(bar) = app.seek_bar
+                && mouse.column >= bar.x
+                && mouse.column < bar.x + bar.width
+                && mouse.row >= bar.y
+                && mouse.row < bar.y + bar.height {
+                    app.dragging_seek = true;
+                    let ratio = (mouse.column.saturating_sub(bar.x)) as f64
+                        / bar.width.max(1) as f64;
+                    if let Some(player) = app.player.as_ref() {
+                        player.seek_ratio(ratio);
+                    }
+                    app.dirty.store(true, Ordering::Relaxed);
+            } else if let Some(hit) = app.scroll_hit(mouse.column, mouse.row) {
                 app.dragging_scroll = Some(hit);
                 apply_scroll_to(app, hit, mouse.row);
             } else if let Some(action) = app.hit(mouse.column, mouse.row) {
@@ -1811,12 +1993,24 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             }
         }
         MouseEventKind::Drag(MouseButton::Left) => {
-            if let Some(hit) = app.dragging_scroll {
+            if app.dragging_seek {
+                if let Some(bar) = app.seek_bar {
+                    let ratio = (mouse.column.saturating_sub(bar.x)) as f64
+                        / bar.width.max(1) as f64;
+                    if let Some(player) = app.player.as_ref() {
+                        player.seek_ratio(ratio);
+                    }
+                    app.dirty.store(true, Ordering::Relaxed);
+                }
+            } else if let Some(hit) = app.dragging_scroll {
                 apply_scroll_to(app, hit, mouse.row);
             }
         }
         MouseEventKind::Up(MouseButton::Left) => {
-            if app.dragging_scroll.take().is_some() {
+            if app.dragging_seek {
+                app.dragging_seek = false;
+                app.dirty.store(true, Ordering::Relaxed);
+            } else if app.dragging_scroll.take().is_some() {
                 app.dirty.store(true, Ordering::Relaxed);
             }
         }
@@ -1832,7 +2026,13 @@ fn run_action(app: &mut App, action: Action) {
                 app.should_quit = true;
             }
         }
-        Action::Back => app.go_back(),
+        Action::Back => {
+            if app.state == AppState::Player {
+                close_player(app);
+            } else {
+                app.go_back();
+            }
+        }
         Action::Quit => {
             if app.dir_purpose {
                 app.dir_purpose = false;
@@ -1881,6 +2081,61 @@ fn run_action(app: &mut App, action: Action) {
             AppState::Queue => play_queue_job(app),
             _ => {}
         },
+        Action::PlayerPrev => {
+            if let Some(player) = app.player.as_ref() {
+                player.previous();
+            }
+        }
+        Action::PlayerNext => {
+            if let Some(player) = app.player.as_ref() {
+                player.next();
+            }
+        }
+        Action::PlayerPlayPause => {
+            if let Some(player) = app.player.as_ref() {
+                player.toggle_pause();
+            }
+        }
+        Action::PlayerBack10 => {
+            if let Some(player) = app.player.as_ref() {
+                player.seek_by(-10.0);
+            }
+        }
+        Action::PlayerForward10 => {
+            if let Some(player) = app.player.as_ref() {
+                player.seek_by(10.0);
+            }
+        }
+        Action::PlayerVolumeDown => {
+            if let Some(player) = app.player.as_ref() {
+                player.volume_by(-5.0);
+            }
+        }
+        Action::PlayerVolumeUp => {
+            if let Some(player) = app.player.as_ref() {
+                player.volume_by(5.0);
+            }
+        }
+        Action::PlayerSpeedDown => {
+            if let Some(player) = app.player.as_ref() {
+                player.speed_by(-0.25);
+            }
+        }
+        Action::PlayerSpeedUp => {
+            if let Some(player) = app.player.as_ref() {
+                player.speed_by(0.25);
+            }
+        }
+        Action::PlayerQualityDown => {
+            if let Some(player) = app.player.as_ref() {
+                player.quality_by(-1);
+            }
+        }
+        Action::PlayerQualityUp => {
+            if let Some(player) = app.player.as_ref() {
+                player.quality_by(1);
+            }
+        }
         Action::MonitorAdd => {
             app.monitor_input.clear();
             app.state = AppState::MonitorInput;
@@ -2304,7 +2559,6 @@ fn render_video_preview(
     area: Rect,
     video: Option<&VideoItem>,
     state: &PreviewState,
-    play: &PlayState,
 ) {
     let block = panel(" Preview ".to_string());
     let inner = block.inner(area);
@@ -2361,13 +2615,10 @@ fn render_video_preview(
             Span::styled(video.uploader.clone(), Style::default().fg(muted())),
             Span::styled(format!("  {}", video.duration), Style::default().fg(accent_soft())),
         ]));
-        let (note, colour) = match play {
-            PlayState::Idle => (" v · play preview".to_string(), muted()),
-            PlayState::Starting => (" starting player…".to_string(), accent_soft()),
-            PlayState::Playing(where_) => (format!(" ▶ playing in {}", where_), ok_colour()),
-            PlayState::Failed(reason) => (format!(" ✕ {}", reason), warn_colour()),
-        };
-        lines.push(Line::from(Span::styled(note, Style::default().fg(colour))));
+        lines.push(Line::from(Span::styled(
+            " v · play preview".to_string(),
+            Style::default().fg(muted()),
+        )));
     }
     let paragraph = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
@@ -2375,326 +2626,115 @@ fn render_video_preview(
     f.render_widget(paragraph, area);
 }
 
-/// Where a play request gets its picture from: a video link that yt-dlp
-/// resolves, or a file already on disk.
-enum PlaySource {
-    Url(String),
-    File(PathBuf),
-}
 
-/// One line describing what the player is doing.
-fn play_state_text(state: &PlayState) -> String {
-    match state {
-        PlayState::Idle => String::new(),
-        PlayState::Starting => "starting player…".to_string(),
-        PlayState::Playing(where_) => format!("▶ playing in {}", where_),
-        PlayState::Failed(reason) => format!("✕ {}", reason),
-    }
-}
+fn render_player(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    app: &mut App,
+    ui_hits: &mut UiHits,
+) {
+    let block = panel(" Player ".to_string());
+    let inner = block.inner(area);
+    f.render_widget(block, area);
 
-/// Starts playback through the shared slot, so only the newest request wins.
-fn start_media_playback(app: &mut App, key: String, title: String, source: PlaySource) {
-    {
-        let mut slot = app.play.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.key == key && matches!(slot.state, PlayState::Starting) {
-            return;
-        }
-        slot.key = key.clone();
-        slot.state = PlayState::Starting;
-    }
-    app.dirty.store(true, Ordering::Relaxed);
+    let Some(player) = app.player.as_ref() else {
+        return;
+    };
+    let view = player.view();
 
-    let slot = Arc::clone(&app.play);
-    let dirty = Arc::clone(&app.dirty);
-    let cookies = app.cookie_choice;
-    let ytdlp = YTDLP_PATH
-        .get()
-        .cloned()
-        .unwrap_or_else(|| PathBuf::from("yt-dlp"));
-    thread::spawn(move || {
-        let state = match source {
-            PlaySource::Url(url) => start_playback(&url, &title, cookies, &ytdlp),
-            PlaySource::File(file) => start_file_playback(&file, &title),
-        };
-        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.key == key {
-            slot.state = state;
-            dirty.store(true, Ordering::Relaxed);
-        }
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        view.title.clone(),
+        Style::default()
+            .fg(text_colour())
+            .add_modifier(Modifier::BOLD),
+    )));
+    let status = match view.status {
+        player::Status::Preparing(text) => format!(" preparing: {}", text),
+        player::Status::Loading => " loading…".to_string(),
+        player::Status::Playing => " playing".to_string(),
+        player::Status::Paused => " paused".to_string(),
+        player::Status::Finished => " finished".to_string(),
+        player::Status::Failed(reason) => format!(" failed: {}", reason),
+    };
+    lines.push(Line::from(Span::styled(
+        status,
+        Style::default().fg(muted()),
+    )));
+
+    let bar_y = inner.y + lines.len() as u16;
+    let bar_width = inner.width;
+    app.seek_bar = Some(Rect {
+        x: inner.x,
+        y: bar_y,
+        width: bar_width,
+        height: 1,
     });
-}
-
-/// Starts playback of the highlighted video in the background so the list
-/// keeps responding while yt-dlp looks up the stream link.
-fn play_preview(app: &mut App) {
-    let video = app
-        .fetched_videos
-        .lock()
-        .ok()
-        .and_then(|videos| videos.get(app.video_selected_index).cloned());
-    let Some(video) = video else {
-        return;
-    };
-    let key = video.url.clone();
-    start_media_playback(
-        app,
-        key,
-        video.title.clone(),
-        PlaySource::Url(video.url.clone()),
-    );
-}
-
-/// The playback slot key for one history entry.
-fn history_play_key(entry: &history::Entry) -> String {
-    format!("history\u{1}{}\u{1}{}", entry.path, entry.url)
-}
-
-/// Plays the highlighted history entry: the downloaded file while it is on
-/// disk, otherwise the original link.
-fn play_history(app: &mut App) {
-    let Some(index) = filtered_history(app).get(app.history_selected).copied() else {
-        return;
-    };
-    let entry = app.history[index].clone();
-    let key = history_play_key(&entry);
-    let source = if entry.file_exists() {
-        PlaySource::File(PathBuf::from(&entry.path))
-    } else if !entry.url.is_empty() {
-        PlaySource::Url(entry.url.clone())
+    let played = if view.duration > 0.0 {
+        (view.position / view.duration).clamp(0.0, 1.0)
     } else {
-        app.history_note = "Nothing to play for this entry".to_string();
-        app.dirty.store(true, Ordering::Relaxed);
-        return;
+        0.0
     };
-    start_media_playback(app, key, entry.title.clone(), source);
-}
-
-/// The playback slot key for one queue job.
-fn queue_job_play_key(job: &queue::Job) -> Option<String> {
-    if let Some(path) = job.output.as_deref().filter(|path| path.is_file()) {
-        Some(format!("queue\u{1}{}", path.display()))
-    } else if !job.spec.url.is_empty() {
-        Some(format!("queue\u{1}{}", job.spec.url))
-    } else {
-        None
-    }
-}
-
-/// Plays the highlighted queue job: its finished file when there is one,
-/// otherwise the video link as a preview.
-fn play_queue_job(app: &mut App) {
-    let job = {
-        let state = app.queue.lock().unwrap_or_else(|e| e.into_inner());
-        state.jobs.get(app.queue_selected).and_then(|job| {
-            let key = queue_job_play_key(job)?;
-            let file = job.output.clone().filter(|path| path.is_file());
-            Some((key, job.spec.title.clone(), job.spec.url.clone(), file))
-        })
-    };
-    let Some((key, title, url, file)) = job else {
-        return;
-    };
-    let source = match file {
-        Some(path) => PlaySource::File(path),
-        None => PlaySource::Url(url),
-    };
-    start_media_playback(app, key, title, source);
-}
-
-/// Resolves a direct media link and hands it to the first player found, or
-/// opens the video in the browser when there is no player.
-fn start_playback(url: &str, title: &str, cookies: usize, ytdlp: &Path) -> PlayState {
-    let Some((name, path)) = find_player() else {
-        return match open_in_browser(url) {
-            Ok(()) => PlayState::Playing("your browser".to_string()),
-            Err(reason) => PlayState::Failed(format!(
-                "no player found · install FFmpeg for ffplay, or mpv · {}",
-                reason
-            )),
-        };
-    };
-    let stream = match direct_stream_url(url, cookies, ytdlp) {
-        Ok(link) => link,
-        Err(reason) => return PlayState::Failed(reason),
-    };
-    spawn_player(&name, &path, std::ffi::OsStr::new(&stream), title)
-}
-
-/// Plays a file that is already on disk, or opens it in the desktop's
-/// default application when there is no player.
-fn start_file_playback(file: &Path, title: &str) -> PlayState {
-    let Some((name, path)) = find_player() else {
-        return match open_with_default(file) {
-            Ok(()) => PlayState::Playing("your default player".to_string()),
-            Err(reason) => PlayState::Failed(format!(
-                "no player found · install FFmpeg for ffplay, or mpv · {}",
-                reason
-            )),
-        };
-    };
-    spawn_player(&name, &path, file.as_os_str(), title)
-}
-
-/// Starts one player on a stream link or a local file.
-fn spawn_player(name: &str, path: &Path, source: &std::ffi::OsStr, title: &str) -> PlayState {
-    let mut command = Command::new(path);
-    match name {
-        "ffplay" => {
-            command
-                .arg("-loglevel")
-                .arg("error")
-                .arg("-autoexit")
-                .arg("-window_title")
-                .arg(title);
-        }
-        "vlc" => {
-            command.arg("--quiet").arg("--play-and-exit");
-        }
-        _ => {
-            command
-                .arg("--no-terminal")
-                .arg("--really-quiet")
-                .arg("--force-window=yes")
-                .arg(format!("--title={}", title));
-        }
-    }
-    command
-        .arg(source)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    match command.spawn() {
-        Ok(_) => PlayState::Playing(name.to_string()),
-        Err(error) => PlayState::Failed(format!("could not start {} ({})", name, error)),
-    }
-}
-
-/// Opens a downloaded file with the desktop's default application.
-fn open_with_default(file: &Path) -> Result<(), String> {
-    let opener = if cfg!(target_os = "windows") {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let mut command = Command::new(opener);
-    command.arg(file);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not open the file ({})", e))
-}
-
-/// Asks yt-dlp for one direct link that carries both picture and sound.
-fn direct_stream_url(url: &str, cookies: usize, ytdlp: &Path) -> Result<String, String> {
-    let output = Command::new(ytdlp)
-        .args([
-            "-f",
-            "best[height<=720]/best",
-            "-g",
-            "--no-playlist",
-            "--no-warnings",
-        ])
-        .args(yt_dlp_extras(cookies))
-        .arg(url)
-        .output()
-        .map_err(|e| format!("could not run yt-dlp ({})", e))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    if let Some(line) = text
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("http"))
-    {
-        return Ok(line.to_string());
-    }
-    let note = String::from_utf8_lossy(&output.stderr);
-    let reason = note
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("yt-dlp returned no media link")
-        .trim()
-        .to_string();
-    Err(format!("could not get the video link ({})", reason))
-}
-
-/// Finds a video player to start, best first. ffplay comes with FFmpeg, which
-/// the app already uses.
-fn find_player() -> Option<(String, PathBuf)> {
-    for name in ["mpv", "vlc"] {
-        if let Some(path) = find_in_path(name) {
-            return Some((name.to_string(), path));
-        }
-    }
-    let ffplay = if cfg!(target_os = "windows") {
-        "ffplay.exe"
-    } else {
-        "ffplay"
-    };
-    if let Some(ffmpeg) = ffmpeg_location()
-        && let Some(dir) = ffmpeg.parent()
-        && !dir.as_os_str().is_empty()
-    {
-        let beside = dir.join(ffplay);
-        if beside.is_file() {
-            return Some(("ffplay".to_string(), beside));
-        }
-    }
-    if let Some(dir) = executable_dir() {
-        for candidate in [dir.join(ffplay), dir.join("bin").join(ffplay)] {
-            if candidate.is_file() {
-                return Some(("ffplay".to_string(), candidate));
-            }
-        }
-    }
-    find_in_path("ffplay").map(|path| ("ffplay".to_string(), path))
-}
-
-/// Opens a video page in the desktop's default browser.
-fn open_in_browser(url: &str) -> Result<(), String> {
-    let mut command = if cfg!(target_os = "windows") {
-        let mut command = Command::new("rundll32");
-        command.args(["url.dll,FileProtocolHandler", url]);
-        command
-    } else {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
+    let filled = (played * bar_width as f64).round() as u16;
+    let mut bar_spans: Vec<Span<'static>> = Vec::new();
+    for x in 0..bar_width {
+        if x < filled {
+            bar_spans.push(Span::styled("█", Style::default().fg(accent())));
         } else {
-            "xdg-open"
-        };
-        let mut command = Command::new(opener);
-        command.arg(url);
-        command
-    };
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
+            bar_spans.push(Span::styled("░", Style::default().fg(muted())));
+        }
     }
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not open the browser ({})", e))
+    lines.push(Line::from(bar_spans));
+    lines.push(Line::from(Span::styled(
+        format!(
+            " {:.0}s / {:.0}s   volume {:.0}   speed {:.2}x   quality {}",
+            view.position,
+            view.duration,
+            view.volume,
+            view.speed,
+            player::QUALITIES[view.quality]
+        ),
+        Style::default().fg(muted()),
+    )));
+
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    f.render_widget(paragraph, inner);
+
+    let controls = [
+        ("prev", Action::PlayerPrev),
+        (" -10s", Action::PlayerBack10),
+        (" play/pause", Action::PlayerPlayPause),
+        (" +10s", Action::PlayerForward10),
+        (" next", Action::PlayerNext),
+        (" vol-", Action::PlayerVolumeDown),
+        (" vol+", Action::PlayerVolumeUp),
+        (" spd-", Action::PlayerSpeedDown),
+        (" spd+", Action::PlayerSpeedUp),
+        (" q-", Action::PlayerQualityDown),
+        (" q+", Action::PlayerQualityUp),
+    ];
+    let mut x = inner.x;
+    let y = area.y + area.height.saturating_sub(2);
+    for (label, action) in controls {
+        let width = label.len() as u16;
+        if x + width > inner.x + inner.width {
+            break;
+        }
+        let rect = Rect {
+            x,
+            y,
+            width,
+            height: 1,
+        };
+        ui_hits.add(rect, action);
+        f.render_widget(
+            Paragraph::new(Span::styled(label, Style::default().fg(accent()))),
+            rect,
+        );
+        x += width + 1;
+    }
 }
+
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -2853,7 +2893,8 @@ fn step_index(state: AppState) -> usize {
         | AppState::ProfileName
         | AppState::Monitor
         | AppState::MonitorInput
-        | AppState::Stats => 1,
+        | AppState::Stats
+        | AppState::Player => 1,
     }
 }
 
@@ -3097,10 +3138,19 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         ],
         AppState::MonitorInput => &[("Enter", "watch this link"), ("Esc", "back")],
         AppState::Stats => &[("Esc", "close")],
+        AppState::Player => &[
+            ("Space/Enter", "play/pause"),
+            ("←/→", "seek"),
+            ("↑/↓", "volume"),
+            ("-/+", "speed"),
+            ("[/]", "quality"),
+            ("b/n", "prev/next"),
+            ("Esc", "close"),
+        ],
     };
 
     let mut buttons: Vec<(String, Action)> = Vec::new();
-    if !matches!(state, AppState::Queue | AppState::FetchingMetadata) {
+    if !matches!(state, AppState::Queue | AppState::FetchingMetadata | AppState::Player) {
         buttons.push((
             format!("cookies: {}", cookie_label(app.cookie_choice)),
             Action::Cookies,
@@ -3167,6 +3217,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         ],
         AppState::MonitorInput => vec![("back", Action::Back), ("add", Action::Confirm)],
         AppState::Stats => vec![("close", Action::Back)],
+        AppState::Player => vec![("close", Action::Back)],
     };
     if !matches!(
         state,
@@ -3179,6 +3230,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
             | AppState::Shortcuts
             | AppState::ProfileName
             | AppState::MonitorInput
+            | AppState::Player
     ) {
         buttons.push(("history".to_string(), Action::History));
     }
@@ -3625,19 +3677,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
 
             let status = history_only_label(app.history_only);
             let indices = filtered_history(app);
-            let play_note = {
-                let slot = app.play.lock().unwrap_or_else(|e| e.into_inner());
-                let playing = indices
-                    .get(app.history_selected)
-                    .map(|index| history_play_key(&app.history[*index]));
-                match playing {
-                    Some(key) if key == slot.key && !matches!(slot.state, PlayState::Idle) => {
-                        Some(play_state_text(&slot.state))
-                    }
-                    _ => None,
-                }
-            };
-            let note = play_note.as_deref().unwrap_or(&app.history_note);
+            let note = &app.history_note;
             let title = if note.is_empty() {
                 format!(" Search history · showing {} ", status)
             } else {
@@ -3823,19 +3863,6 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 .lock()
                 .map(|slot| slot.state.clone())
                 .unwrap_or_else(|e| e.into_inner().state.clone());
-            let play_state = {
-                let slot = app.play.lock().unwrap_or_else(|e| e.into_inner());
-                let current = selected_video
-                    .as_ref()
-                    .map(|video| video.url.as_str())
-                    .unwrap_or("");
-                if slot.key == current {
-                    slot.state.clone()
-                } else {
-                    PlayState::Idle
-                }
-            };
-
             if body.width >= MIN_SPLIT_WIDTH {
                 let parts = Layout::default()
                     .direction(Direction::Horizontal)
@@ -3858,7 +3885,6 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     parts[1],
                     selected_video.as_ref(),
                     &preview_state,
-                    &play_state,
                 );
                 ui_hits.add(parts[1], Action::PlayPreview);
             } else {
@@ -3883,7 +3909,6 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     parts[1],
                     selected_video.as_ref(),
                     &preview_state,
-                    &play_state,
                 );
                 ui_hits.add(parts[1], Action::PlayPreview);
             }
@@ -4062,6 +4087,9 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 &mut ui_hits,
             );
         }
+        AppState::Player => {
+            render_player(f, body, app, &mut ui_hits);
+        }
         AppState::Queue => {
             let (rows, total, running, max_concurrent, done, failed, log_rows, log_lines, overall, known_total, done_bytes) = {
                 let state = app.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -4234,25 +4262,7 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 app.log_for = app.queue_selected;
                 app.log_offset = usize::MAX;
             }
-            let play_key = {
-                let state = app.queue.lock().unwrap_or_else(|e| e.into_inner());
-                state
-                    .jobs
-                    .get(app.queue_selected)
-                    .and_then(queue_job_play_key)
-            };
-            let play_note = {
-                let slot = app.play.lock().unwrap_or_else(|e| e.into_inner());
-                match play_key {
-                    Some(key) if key == slot.key => play_state_text(&slot.state),
-                    _ => String::new(),
-                }
-            };
-            let log_title = if play_note.is_empty() {
-                " Selected job log ".to_string()
-            } else {
-                format!(" Selected job log · {} ", play_note)
-            };
+            let log_title = " Selected job log ".to_string();
             let log_height = parts[2].height.saturating_sub(2) as usize;
             let log_max = log_rows.len().saturating_sub(log_height);
             let log_offset = if app.log_offset == usize::MAX {

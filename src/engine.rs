@@ -212,6 +212,27 @@ pub fn yt_dlp_extras(choice: usize) -> Vec<String> {
     args
 }
 
+/// The yt-dlp raw options for mpv's ytdl hook: the flag/value pairs,
+/// joined with commas.
+pub fn yt_dlp_raw_options(choice: usize) -> String {
+    let args = yt_dlp_extras(choice);
+    let mut parts: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        if let Some(flag) = args[index].strip_prefix("--") {
+            if index + 1 < args.len() && !args[index + 1].starts_with("--") {
+                parts.push(format!("{}={}", flag, args[index + 1]));
+                index += 2;
+            } else {
+                index += 1;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    parts.join(",")
+}
+
 /// The browser name for the footer chip.
 pub fn cookie_label(choice: usize) -> &'static str {
     COOKIE_BROWSERS
@@ -440,45 +461,49 @@ pub fn ffmpeg_archive() -> Option<&'static str> {
     }
 }
 
-/// Streams a URL into a file, one line per tenth of the download, so a large
-/// fetch does not look frozen.
-pub fn download_file(url: &str, into: &Path) -> bool {
-    let response = match ureq::get(url).call() {
-        Ok(response) => response,
-        Err(error) => {
-            eprintln!("  download failed: {}", error);
-            return false;
-        }
-    };
+/// Streams a URL into a file and reports the bytes written, with the total
+/// when the server sent one.
+pub fn fetch_file(
+    url: &str,
+    into: &Path,
+    report: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    let response = ureq::get(url)
+        .call()
+        .map_err(|error| format!("download failed: {}", error))?;
     let total = response
         .header("content-length")
         .and_then(|value| value.parse::<u64>().ok());
     let mut reader = response.into_reader();
-    let mut file = match File::create(into) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("  could not write {}: {}", into.display(), error);
-            return false;
-        }
-    };
-
+    let mut file = File::create(into)
+        .map_err(|error| format!("could not write {}: {}", into.display(), error))?;
     let mut written = 0u64;
-    let mut tenth = 0u64;
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let read = match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => read,
-            Err(error) => {
-                eprintln!("  download failed: {}", error);
-                return false;
-            }
+            Err(error) => return Err(format!("download failed: {}", error)),
         };
         if file.write_all(&chunk[..read]).is_err() {
-            eprintln!("  could not write {}", into.display());
-            return false;
+            return Err(format!("could not write {}", into.display()));
         }
         written += read as u64;
+        report(written, total);
+    }
+    file.flush()
+        .map_err(|error| format!("could not write {}: {}", into.display(), error))?;
+    if written == 0 {
+        return Err("the download came back empty".to_string());
+    }
+    Ok(())
+}
+
+/// Streams a URL into a file, one line per tenth of the download, so a large
+/// fetch does not look frozen.
+pub fn download_file(url: &str, into: &Path) -> bool {
+    let mut tenth = 0u64;
+    match fetch_file(url, into, &mut |written, total| {
         if let Some(total) = total {
             let done = written * 10 / total.max(1);
             if done > tenth {
@@ -486,9 +511,13 @@ pub fn download_file(url: &str, into: &Path) -> bool {
                 eprintln!("  {}% of {:.0} MB", done * 10, total as f64 / 1_048_576.0);
             }
         }
+    }) {
+        Ok(()) => true,
+        Err(reason) => {
+            eprintln!("  {}", reason);
+            false
+        }
     }
-
-    file.flush().is_ok() && written > 0
 }
 
 /// The first file called `name` under `root`, `depth` folders deep. A folder it
