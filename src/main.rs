@@ -58,7 +58,7 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs,
-    process::Command,
+    process::{Command, Stdio},
     io,
     sync::{
         Arc, Mutex,
@@ -114,6 +114,8 @@ enum Action {
     Quit,
     SelectAll,
     SelectNone,
+    /// Play the highlighted video preview.
+    PlayPreview,
     /// The `cookies: …` chip in the footer.
     Cookies,
     /// The `history` chip in the footer.
@@ -177,8 +179,9 @@ const PREVIEW_ROWS: usize = 18;
 /// Width of the preview panel, border included.
 const PREVIEW_PANEL_WIDTH: u16 = PREVIEW_COLS as u16 + 2;
 /// Height of the preview panel when the screen is too narrow to sit beside
-/// the list: border, thumbnail, and a little room for title and uploader.
-const PREVIEW_PANEL_HEIGHT: u16 = 13;
+/// the list: border, thumbnail, and a little room for the title, uploader
+/// and the play line.
+const PREVIEW_PANEL_HEIGHT: u16 = 14;
 /// Below this body width the preview goes under the list instead of beside it.
 const MIN_SPLIT_WIDTH: u16 = 54;
 
@@ -211,6 +214,21 @@ enum PreviewState {
 struct PreviewSlot {
     key: String,
     state: PreviewState,
+}
+
+/// What the external player is doing for the highlighted video.
+#[derive(Clone)]
+enum PlayState {
+    Idle,
+    Starting,
+    Playing(String),
+    Failed(String),
+}
+
+/// Playback state and the video link it belongs to.
+struct PlaySlot {
+    key: String,
+    state: PlayState,
 }
 
 /// Picks the widest thumbnail yt-dlp reported for one item, if any.
@@ -272,6 +290,10 @@ struct App {
     preview: Arc<Mutex<PreviewSlot>>,
     preview_key: String,
     preview_cache: HashMap<String, PreviewImage>,
+
+    // Playback of the highlighted video in an external player
+    play: Arc<Mutex<PlaySlot>>,
+    dirty: Arc<AtomicBool>,
 
     // Progress & Logs
     logs: Arc<Mutex<Vec<String>>>,
@@ -401,6 +423,11 @@ impl App {
             })),
             preview_key: String::new(),
             preview_cache: HashMap::new(),
+            play: Arc::new(Mutex::new(PlaySlot {
+                key: String::new(),
+                state: PlayState::Idle,
+            })),
+            dirty: Arc::new(AtomicBool::new(false)),
 
             logs: Arc::new(Mutex::new(Vec::new())),
             fetch_done: Arc::new(AtomicBool::new(false)),
@@ -586,7 +613,10 @@ fn run_app<B: ratatui::backend::Backend>(
             .lock()
             .map(|q| q.jobs.iter().any(|j| j.state == queue::JobState::Running))
             .unwrap_or(false);
-        if active || app.tick == 0 {
+        // The preview and the player report back from background threads, so
+        // ask for one more frame when they do.
+        let dirty = app.dirty.swap(false, Ordering::Relaxed);
+        if active || dirty || app.tick == 0 {
             record_finished_jobs(app);
             poll_monitor(app);
             terminal.draw(|f| ui(f, app))?;
@@ -785,6 +815,7 @@ fn run_app<B: ratatui::backend::Backend>(
                                     }
                                 }
                             }
+                            'v' | 'V' => play_preview(app),
                             _ => {}
                         },
                         AppState::Queue => match c {
@@ -1657,6 +1688,7 @@ fn run_action(app: &mut App, action: Action) {
         Action::HistoryRemove => history_remove(app),
         Action::SelectAll => set_all_selected(app, true),
         Action::SelectNone => set_all_selected(app, false),
+        Action::PlayPreview => play_preview(app),
         Action::MonitorAdd => {
             app.monitor_input.clear();
             app.state = AppState::MonitorInput;
@@ -1951,6 +1983,7 @@ fn ensure_preview(app: &mut App) {
     }
     if start_worker {
         let slot = Arc::clone(&app.preview);
+        let dirty = Arc::clone(&app.dirty);
         let cookies = app.cookie_choice;
         let ytdlp = YTDLP_PATH
             .get()
@@ -1966,6 +1999,7 @@ fn ensure_preview(app: &mut App) {
                     Ok(image) => PreviewState::Ready(image),
                     Err(reason) => PreviewState::Failed(reason),
                 };
+                dirty.store(true, Ordering::Relaxed);
             }
         });
     }
@@ -2078,6 +2112,7 @@ fn render_video_preview(
     area: Rect,
     video: Option<&VideoItem>,
     state: &PreviewState,
+    play: &PlayState,
 ) {
     let block = panel(" Preview ".to_string());
     let inner = block.inner(area);
@@ -2134,11 +2169,208 @@ fn render_video_preview(
             Span::styled(video.uploader.clone(), Style::default().fg(muted())),
             Span::styled(format!("  {}", video.duration), Style::default().fg(accent_soft())),
         ]));
+        let (note, colour) = match play {
+            PlayState::Idle => (" v · play preview".to_string(), muted()),
+            PlayState::Starting => (" starting player…".to_string(), accent_soft()),
+            PlayState::Playing(where_) => (format!(" ▶ playing in {}", where_), ok_colour()),
+            PlayState::Failed(reason) => (format!(" ✕ {}", reason), warn_colour()),
+        };
+        lines.push(Line::from(Span::styled(note, Style::default().fg(colour))));
     }
     let paragraph = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
         .block(block);
     f.render_widget(paragraph, area);
+}
+
+/// Starts playback of the highlighted video in the background so the list
+/// keeps responding while yt-dlp looks up the stream link.
+fn play_preview(app: &mut App) {
+    let video = app
+        .fetched_videos
+        .lock()
+        .ok()
+        .and_then(|videos| videos.get(app.video_selected_index).cloned());
+    let Some(video) = video else {
+        return;
+    };
+    let key = video.url.clone();
+    {
+        let mut slot = app.play.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.key == key && matches!(slot.state, PlayState::Starting) {
+            return;
+        }
+        slot.key = key.clone();
+        slot.state = PlayState::Starting;
+    }
+    app.dirty.store(true, Ordering::Relaxed);
+
+    let slot = Arc::clone(&app.play);
+    let dirty = Arc::clone(&app.dirty);
+    let cookies = app.cookie_choice;
+    let ytdlp = YTDLP_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("yt-dlp"));
+    let url = video.url.clone();
+    let title = video.title.clone();
+    thread::spawn(move || {
+        let state = start_playback(&url, &title, cookies, &ytdlp);
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.key == key {
+            slot.state = state;
+            dirty.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Resolves a direct media link and hands it to the first player found, or
+/// opens the video in the browser when there is no player.
+fn start_playback(url: &str, title: &str, cookies: usize, ytdlp: &Path) -> PlayState {
+    let Some((name, path)) = find_player() else {
+        return match open_in_browser(url) {
+            Ok(()) => PlayState::Playing("your browser".to_string()),
+            Err(reason) => PlayState::Failed(format!(
+                "no player found · install FFmpeg for ffplay, or mpv · {}",
+                reason
+            )),
+        };
+    };
+    let stream = match direct_stream_url(url, cookies, ytdlp) {
+        Ok(link) => link,
+        Err(reason) => return PlayState::Failed(reason),
+    };
+    let mut command = Command::new(&path);
+    match name.as_str() {
+        "ffplay" => {
+            command
+                .arg("-loglevel")
+                .arg("error")
+                .arg("-autoexit")
+                .arg("-window_title")
+                .arg(title);
+        }
+        "vlc" => {
+            command.arg("--quiet").arg("--play-and-exit");
+        }
+        _ => {
+            command
+                .arg("--no-terminal")
+                .arg("--really-quiet")
+                .arg("--force-window=yes")
+                .arg(format!("--title={}", title));
+        }
+    }
+    command
+        .arg(&stream)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    match command.spawn() {
+        Ok(_) => PlayState::Playing(name),
+        Err(error) => PlayState::Failed(format!("could not start {} ({})", name, error)),
+    }
+}
+
+/// Asks yt-dlp for one direct link that carries both picture and sound.
+fn direct_stream_url(url: &str, cookies: usize, ytdlp: &Path) -> Result<String, String> {
+    let output = Command::new(ytdlp)
+        .args([
+            "-f",
+            "best[height<=720]/best",
+            "-g",
+            "--no-playlist",
+            "--no-warnings",
+        ])
+        .args(yt_dlp_extras(cookies))
+        .arg(url)
+        .output()
+        .map_err(|e| format!("could not run yt-dlp ({})", e))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if let Some(line) = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("http"))
+    {
+        return Ok(line.to_string());
+    }
+    let note = String::from_utf8_lossy(&output.stderr);
+    let reason = note
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("yt-dlp returned no media link")
+        .trim()
+        .to_string();
+    Err(format!("could not get the video link ({})", reason))
+}
+
+/// Finds a video player to start, best first. ffplay comes with FFmpeg, which
+/// the app already uses.
+fn find_player() -> Option<(String, PathBuf)> {
+    for name in ["mpv", "vlc"] {
+        if let Some(path) = find_in_path(name) {
+            return Some((name.to_string(), path));
+        }
+    }
+    let ffplay = if cfg!(target_os = "windows") {
+        "ffplay.exe"
+    } else {
+        "ffplay"
+    };
+    if let Some(ffmpeg) = ffmpeg_location()
+        && let Some(dir) = ffmpeg.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        let beside = dir.join(ffplay);
+        if beside.is_file() {
+            return Some(("ffplay".to_string(), beside));
+        }
+    }
+    if let Some(dir) = executable_dir() {
+        for candidate in [dir.join(ffplay), dir.join("bin").join(ffplay)] {
+            if candidate.is_file() {
+                return Some(("ffplay".to_string(), candidate));
+            }
+        }
+    }
+    find_in_path("ffplay").map(|path| ("ffplay".to_string(), path))
+}
+
+/// Opens a video page in the desktop's default browser.
+fn open_in_browser(url: &str) -> Result<(), String> {
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", url]);
+        command
+    } else {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let mut command = Command::new(opener);
+        command.arg(url);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not open the browser ({})", e))
 }
 
 // ---------------------------------------------------------------------------
@@ -2449,6 +2681,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         AppState::SelectVideos => &[
             ("↑↓", "move"),
             ("Space", "toggle"),
+            ("v", "play preview"),
             ("A", "all"),
             ("N", "none"),
             ("Enter", "confirm"),
@@ -2530,6 +2763,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect, app: &App, ui: &mut UiHits)
         AppState::SelectVideos => vec![
             ("all", Action::SelectAll),
             ("none", Action::SelectNone),
+            ("play", Action::PlayPreview),
             ("back", Action::Back),
             ("continue", Action::Confirm),
         ],
@@ -3195,6 +3429,18 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                 .lock()
                 .map(|slot| slot.state.clone())
                 .unwrap_or_else(|e| e.into_inner().state.clone());
+            let play_state = {
+                let slot = app.play.lock().unwrap_or_else(|e| e.into_inner());
+                let current = selected_video
+                    .as_ref()
+                    .map(|video| video.url.as_str())
+                    .unwrap_or("");
+                if slot.key == current {
+                    slot.state.clone()
+                } else {
+                    PlayState::Idle
+                }
+            };
 
             if body.width >= MIN_SPLIT_WIDTH {
                 let parts = Layout::default()
@@ -3213,7 +3459,14 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     selected,
                     &mut ui_hits,
                 );
-                render_video_preview(f, parts[1], selected_video.as_ref(), &preview_state);
+                render_video_preview(
+                    f,
+                    parts[1],
+                    selected_video.as_ref(),
+                    &preview_state,
+                    &play_state,
+                );
+                ui_hits.add(parts[1], Action::PlayPreview);
             } else {
                 let parts = Layout::default()
                     .direction(Direction::Vertical)
@@ -3231,7 +3484,14 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
                     selected,
                     &mut ui_hits,
                 );
-                render_video_preview(f, parts[1], selected_video.as_ref(), &preview_state);
+                render_video_preview(
+                    f,
+                    parts[1],
+                    selected_video.as_ref(),
+                    &preview_state,
+                    &play_state,
+                );
+                ui_hits.add(parts[1], Action::PlayPreview);
             }
         }
         AppState::SelectFolderStructure => render_options(
