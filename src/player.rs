@@ -455,10 +455,11 @@ impl Player {
 
 fn find_seven_zip() -> Option<PathBuf> {
     for name in ["7z", "7za"] {
-        if let Some(found) = engine::find_in_path(name)
-            && found.is_file() {
+        if let Some(found) = engine::find_in_path(name) {
+            if found.is_file() {
                 return Some(found);
             }
+        }
     }
     let candidates = [
         "C:/Program Files/7-Zip/7z.exe",
