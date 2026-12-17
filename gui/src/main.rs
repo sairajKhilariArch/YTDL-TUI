@@ -172,9 +172,10 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let selected = Rc::new(RefCell::new(usize::MAX));
     let recorded = Rc::new(RefCell::new(Vec::new()));
+    let weak = ui.as_weak();
 
     {
-        let weak = ui.as_weak();
+        let weak = weak.clone();
         ui.on_folder_changed(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
@@ -190,7 +191,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     {
-        let weak = ui.as_weak();
+        let weak = weak.clone();
         let tracks = tracks.clone();
         ui.on_download(move || {
             let Some(ui) = weak.upgrade() else {
@@ -228,7 +229,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     {
-        let weak = ui.as_weak();
+        let weak = weak.clone();
         let tracks = tracks.clone();
         let selected = selected.clone();
         ui.on_cancel(move || {
@@ -254,7 +255,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     {
-        let weak = ui.as_weak();
+        let weak = weak.clone();
         let tracks = tracks.clone();
         let selected = selected.clone();
         ui.on_retry(move || {
@@ -284,9 +285,27 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_select(move |index| *selected.borrow_mut() = index as usize);
     }
 
+    {
+        let weak = weak.clone();
+        ui.on_view_cycle(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_note("View mode cycled".into());
+            }
+        });
+    }
+
+    {
+        let weak = weak.clone();
+        ui.on_open_prefs(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_note("Preferences opened".into());
+            }
+        });
+    }
+
     let timer = slint::Timer::default();
     {
-        let weak = ui.as_weak();
+        let weak = weak.clone();
         let tracks = tracks.clone();
         let recorded = recorded.clone();
         timer.start(
