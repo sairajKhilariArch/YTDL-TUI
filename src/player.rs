@@ -219,7 +219,7 @@ static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 fn ipc_endpoint() -> String {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     if cfg!(target_os = "windows") {
-        format!(r"\.\pipe\ytdl-tui-player-{}", id)
+        format!(r"\\.\pipe\ytdl-tui-player-{}", id)
     } else {
         std::env::temp_dir()
             .join(format!("ytdl-tui-player-{}.sock", id))
@@ -453,6 +453,27 @@ impl Player {
 }
 
 
+fn find_seven_zip() -> Option<PathBuf> {
+    for name in ["7z", "7za"] {
+        if let Some(found) = engine::find_in_path(name) {
+            if found.is_file() {
+                return Some(found);
+            }
+        }
+    }
+    let candidates = [
+        "C:/Program Files/7-Zip/7z.exe",
+        "C:/Program Files (x86)/7-Zip/7z.exe",
+    ];
+    for candidate in candidates {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 fn find_or_install_mpv() -> Result<PathBuf, String> {
     let name = if cfg!(target_os = "windows") {
         "mpv.exe"
@@ -517,9 +538,23 @@ fn find_or_install_mpv() -> Result<PathBuf, String> {
 
     let archive = work.join("mpv.7z");
     engine::fetch_file(&asset_url, &archive, &mut |_, _| {}).map_err(|error| error.to_string())?;
-    if !engine::unpack(&archive, &work) {
+    let unpacked = if let Some(seven_zip) = find_seven_zip() {
+        Command::new(seven_zip)
+            .arg("x")
+            .arg(&archive)
+            .arg(format!("-o{}", work.display()))
+            .arg("-y")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    } else {
+        engine::unpack(&archive, &work)
+    };
+    if !unpacked {
         let _ = std::fs::remove_dir_all(&work);
-        return Err("could not unpack mpv".to_string());
+        return Err("could not unpack mpv (install 7-Zip or put 7z on PATH)".to_string());
     }
     let found = engine::find_file(&work, name, 5)
         .ok_or_else(|| "mpv.exe was not found in the archive".to_string())?;
