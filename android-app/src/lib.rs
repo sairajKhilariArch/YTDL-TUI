@@ -3,8 +3,8 @@
 //!
 //! yt-dlp is a Python program and no published yt-dlp binary runs on Android,
 //! so the APK carries a Python for Android: the interpreter is a native library
-//! (`libpython3bin.so`, the only place Android lets an app execute from) and the
-//! rest of the runtime is one archive that is unpacked on first start.
+//! (`libpython3bin.so`, the only place Android lets an app execute from) and
+//! the rest of the runtime is one archive that is unpacked on first start.
 
 pub mod backend;
 
@@ -20,6 +20,21 @@ const PYTHON_BUNDLE: &str = "libpythonbundle.so";
 const FFMPEG_LIB: &str = "libffmpegbin.so";
 /// Where the Python tree sits inside that archive.
 const PREFIX_IN_BUNDLE: &str = "data/data/com.termux/files/usr";
+
+/// Where a download goes when the app has not been told otherwise.
+pub fn default_folder() -> PathBuf {
+    for var in ["YTDL_FOLDER", "HOME", "USERPROFILE"] {
+        if let Some(root) = std::env::var_os(var) {
+            let root = PathBuf::from(root);
+            return if var == "YTDL_FOLDER" {
+                root
+            } else {
+                root.join("Download").join("YTDL")
+            };
+        }
+    }
+    std::env::temp_dir()
+}
 
 /// The directory the APK's native libraries were extracted into. Android only
 /// permits executing binaries from there.
@@ -103,27 +118,12 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
             continue;
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", target.display()))?;
         }
         let mut out = File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
         std::io::copy(&mut entry, &mut out).map_err(|e| format!("{}: {e}", target.display()))?;
     }
     Ok(())
-}
-
-/// Where a download goes when the app has not been told otherwise.
-pub fn default_folder() -> PathBuf {
-    for var in ["YTDL_FOLDER", "HOME", "USERPROFILE"] {
-        if let Some(root) = std::env::var_os(var) {
-            let root = PathBuf::from(root);
-            return if var == "YTDL_FOLDER" {
-                root
-            } else {
-                root.join("Download").join("YTDL")
-            };
-        }
-    }
-    std::env::temp_dir()
 }
 
 fn launch_for(engine: &Engine, plan: &Plan) -> Launch {
@@ -202,6 +202,16 @@ impl YtdlApp {
 
 impl eframe::App for YtdlApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Apply terminal-style theme to match the TUI appearance
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = egui::Color32::from_rgb(14, 14, 19);
+        visuals.window_fill = egui::Color32::from_rgb(14, 14, 19);
+        visuals.hyperlink_color = egui::Color32::from_rgb(255, 155, 160);
+        visuals.code_bg_color = egui::Color32::from_rgb(30, 30, 40);
+        visuals.selection.bg_fill = egui::Color32::from_rgb(38, 36, 48);
+        visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(246, 244, 244));
+        ctx.set_visuals(visuals);
+
         let busy = self.busy();
 
         egui::TopBottomPanel::top("title").show(ctx, |ui| {
