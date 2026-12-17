@@ -169,10 +169,13 @@ Type or paste one of:
 | --- | --- |
 | `↑` / `↓` | move the cursor |
 | `Space` | toggle the highlighted item |
+| `v` | play the highlighted preview |
 | `A` | select all |
 | `N` | select none |
 | `Enter` | continue with the selected items |
 | `Esc` | back to input |
+
+The preview panel beside the list shows a thumbnail for the highlighted item. Press `v` or click the panel to play the video in mpv, VLC or ffplay (which comes with FFmpeg). When no player is found, the link opens in your default browser. Playback never downloads a file.
 
 Every fetched item starts selected.
 

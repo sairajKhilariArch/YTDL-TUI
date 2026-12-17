@@ -32,6 +32,7 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 
 - One video, a playlist, a channel, several comma-separated links, or a plain search term.
 - Everything fetched starts selected; `Space` toggles an item, `A` selects all, `N` selects none.
+- The preview panel shows a thumbnail of the highlighted item; press `v` or click it to play the video in mpv, VLC or ffplay, or in the browser when no player is found.
 - Items are always downloaded one by one (`--no-playlist`), so a batch is exactly what you confirmed.
 
 ### Format and filenames
@@ -91,7 +92,7 @@ The app keeps its own copies of `yt-dlp` and FFmpeg next to the executable: it d
 
 | Need | Why |
 | --- | --- |
-| **FFmpeg** on `PATH`, or next to the app | merging video and audio, MP3 conversion, subtitles, chapters |
+| **FFmpeg** on `PATH`, or next to the app | merging video and audio, MP3 conversion, subtitles, chapters, preview playback (ffplay) |
 | `yt-dlp` | handled by the app; a copy on `PATH` is only the fallback |
 | A JavaScript runtime (`deno`, `node` or `bun`) | YouTube's player challenges; without one some formats are unavailable |
 | Python 3 | only needed for the `yt-dlp` zipapp the app downloads on Linux and macOS |
