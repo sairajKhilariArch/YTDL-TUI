@@ -2,8 +2,6 @@
 //! uses: the same engine, the same queue, the same history and preferences, and
 //! the same format choices. Slint only draws it.
 
-slint::include_modules!();
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,6 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use ytdl_tui::{engine, formats, history, prefs, queue};
+
+slint::include_modules!();
 
 /// The window's five quality choices, as indices into the wizard's tables:
 /// MP4 at 1080p/720p/480p is container 0, "audio only" is container 3 (MP3).
@@ -152,6 +152,7 @@ fn record_finished(tracks: &queue::Queue, recorded: &RefCell<Vec<(usize, queue::
 
 fn main() -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
+
     let settings = prefs::load();
     let folder = folder_for(&settings);
     ui.set_folder(folder.display().to_string().into());
