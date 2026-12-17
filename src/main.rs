@@ -1,4 +1,4 @@
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 mod formats;
@@ -56,12 +56,13 @@ use ratatui::{
 };
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     fs,
     process::Command,
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -144,6 +145,7 @@ struct VideoItem {
     uploader: String,
     duration: String,
     url: String,
+    thumbnail: String,
     selected: bool,
 }
 
@@ -157,6 +159,74 @@ struct YtDlpJson {
     webpage_url: Option<String>,
     original_url: Option<String>,
     url: Option<String>,
+    thumbnail: Option<String>,
+    thumbnails: Option<Vec<YtThumb>>,
+}
+
+#[derive(Deserialize, Debug)]
+struct YtThumb {
+    url: Option<String>,
+    width: Option<u32>,
+}
+
+/// The preview picture on the Select videos step: one small RGB grid drawn
+/// with half-block characters. 32 by 18 keeps a 16:9 shape and fits 9 rows.
+const PREVIEW_COLS: usize = 32;
+const PREVIEW_ROWS: usize = 18;
+
+/// Width of the preview panel, border included.
+const PREVIEW_PANEL_WIDTH: u16 = PREVIEW_COLS as u16 + 2;
+/// Height of the preview panel when the screen is too narrow to sit beside
+/// the list: border, thumbnail, and a little room for title and uploader.
+const PREVIEW_PANEL_HEIGHT: u16 = 13;
+/// Below this body width the preview goes under the list instead of beside it.
+const MIN_SPLIT_WIDTH: u16 = 54;
+
+#[derive(Clone)]
+struct PreviewImage {
+    cols: usize,
+    rows: usize,
+    pixels: Vec<[u8; 3]>,
+}
+
+impl PreviewImage {
+    fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
+        let x = x.min(self.cols.saturating_sub(1));
+        let y = y.min(self.rows.saturating_sub(1));
+        self.pixels
+            .get(y * self.cols + x)
+            .copied()
+            .unwrap_or([0, 0, 0])
+    }
+}
+
+#[derive(Clone)]
+enum PreviewState {
+    Loading,
+    Ready(PreviewImage),
+    Failed(String),
+}
+
+/// What the background preview worker is doing, and for which video.
+struct PreviewSlot {
+    key: String,
+    state: PreviewState,
+}
+
+/// Picks the widest thumbnail yt-dlp reported for one item, if any.
+fn thumbnail_from_json(parsed: &YtDlpJson) -> String {
+    if let Some(list) = &parsed.thumbnails {
+        let best = list
+            .iter()
+            .filter_map(|thumb| thumb.url.as_ref().map(|url| (thumb.width.unwrap_or(0), url)))
+            .max_by_key(|(width, _)| *width);
+        if let Some((_, url)) = best
+            && !url.is_empty()
+        {
+            return url.clone();
+        }
+    }
+    parsed.thumbnail.clone().unwrap_or_default()
 }
 
 struct App {
@@ -197,6 +267,11 @@ struct App {
     acodec_index: usize,
     /// Size estimates for the selected videos, filled in by a background probe.
     estimates: Arc<Mutex<Vec<Estimate>>>,
+
+    // Thumbnail preview on the Select videos step
+    preview: Arc<Mutex<PreviewSlot>>,
+    preview_key: String,
+    preview_cache: HashMap<String, PreviewImage>,
 
     // Progress & Logs
     logs: Arc<Mutex<Vec<String>>>,
@@ -320,6 +395,12 @@ impl App {
             vcodec_index: 0,
             acodec_index: 0,
             estimates: Arc::new(Mutex::new(Vec::new())),
+            preview: Arc::new(Mutex::new(PreviewSlot {
+                key: String::new(),
+                state: PreviewState::Loading,
+            })),
+            preview_key: String::new(),
+            preview_cache: HashMap::new(),
 
             logs: Arc::new(Mutex::new(Vec::new())),
             fetch_done: Arc::new(AtomicBool::new(false)),
@@ -1729,6 +1810,7 @@ fn start_fetch_metadata_thread(app: &mut App) {
 
                     for line in stdout_str.lines() {
                         if let Ok(parsed) = serde_json::from_str::<YtDlpJson>(line) {
+                            let thumbnail = thumbnail_from_json(&parsed);
                             let id = parsed.id.unwrap_or_default();
                             let title = parsed.title.unwrap_or_else(|| "Unknown Title".into());
                             let uploader = parsed.uploader.unwrap_or_else(|| "YouTube".into());
@@ -1762,6 +1844,7 @@ fn start_fetch_metadata_thread(app: &mut App) {
                                 uploader,
                                 duration,
                                 url,
+                                thumbnail,
                                 selected: true,
                             });
                             found += 1;
@@ -1811,6 +1894,252 @@ fn start_fetch_metadata_thread(app: &mut App) {
     });
 }
 
+
+/// Starts a thumbnail lookup when the highlighted video changes, and keeps
+/// finished pictures so moving back over a list is instant.
+fn ensure_preview(app: &mut App) {
+    let video = app
+        .fetched_videos
+        .lock()
+        .ok()
+        .and_then(|videos| videos.get(app.video_selected_index).cloned());
+    let Some(video) = video else {
+        return;
+    };
+    let key = format!("{}\u{1}{}", video.url, video.thumbnail);
+
+    // Store the finished picture in the cache once the worker has it.
+    let finished = {
+        let slot = app
+            .preview
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.key == key {
+            match &slot.state {
+                PreviewState::Ready(image) if !app.preview_cache.contains_key(&key) => {
+                    Some(image.clone())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(image) = finished {
+        if app.preview_cache.len() >= 48 {
+            app.preview_cache.clear();
+        }
+        app.preview_cache.insert(key.clone(), image);
+    }
+
+    if app.preview_key == key {
+        return;
+    }
+    app.preview_key = key.clone();
+    let cached = app.preview_cache.get(&key).cloned();
+    let start_worker = cached.is_none();
+    {
+        let mut slot = app
+            .preview
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        slot.key = key.clone();
+        slot.state = match cached {
+            Some(image) => PreviewState::Ready(image),
+            None => PreviewState::Loading,
+        };
+    }
+    if start_worker {
+        let slot = Arc::clone(&app.preview);
+        let cookies = app.cookie_choice;
+        let ytdlp = YTDLP_PATH
+            .get()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("yt-dlp"));
+        let thumb = video.thumbnail.clone();
+        let url = video.url.clone();
+        thread::spawn(move || {
+            let result = build_preview(&thumb, &url, cookies, &ytdlp);
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.key == key {
+                slot.state = match result {
+                    Ok(image) => PreviewState::Ready(image),
+                    Err(reason) => PreviewState::Failed(reason),
+                };
+            }
+        });
+    }
+}
+
+/// Asks yt-dlp for a thumbnail link when the list lookup did not include one.
+fn lookup_thumbnail(url: &str, cookies: usize, ytdlp: &Path) -> Result<String, String> {
+    let output = Command::new(ytdlp)
+        .args(["--print", "thumbnail", "--skip-download", "--no-warnings"])
+        .args(yt_dlp_extras(cookies))
+        .arg(url)
+        .output()
+        .map_err(|e| format!("could not ask yt-dlp for the thumbnail ({})", e))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("http"))
+        .map(str::to_string)
+        .ok_or_else(|| "no thumbnail is available for this video".to_string())
+}
+
+/// Fetches the thumbnail and turns it into a small RGB grid with FFmpeg.
+fn build_preview(
+    thumbnail: &str,
+    url: &str,
+    cookies: usize,
+    ytdlp: &Path,
+) -> Result<PreviewImage, String> {
+    let link = if thumbnail.is_empty() {
+        lookup_thumbnail(url, cookies, ytdlp)?
+    } else {
+        thumbnail.to_string()
+    };
+    let Some(ffmpeg) = ffmpeg_location() else {
+        return Err("thumbnail preview needs FFmpeg".to_string());
+    };
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(8))
+        .build();
+    let response = agent
+        .get(&link)
+        .call()
+        .map_err(|e| format!("could not fetch the thumbnail ({})", e))?;
+    let mut bytes: Vec<u8> = Vec::new();
+    response
+        .into_reader()
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not read the thumbnail ({})", e))?;
+    if bytes.is_empty() {
+        return Err("the thumbnail came back empty".to_string());
+    }
+
+    static PREVIEW_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = PREVIEW_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "ytdl-tui-preview-{}-{}.img",
+        std::process::id(),
+        seq
+    ));
+    fs::write(&path, &bytes).map_err(|e| format!("could not save the thumbnail ({})", e))?;
+    let filter = format!(
+        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black",
+        w = PREVIEW_COLS,
+        h = PREVIEW_ROWS
+    );
+    let output = Command::new(&ffmpeg)
+        .arg("-v")
+        .arg("error")
+        .arg("-y")
+        .arg("-i")
+        .arg(&path)
+        .arg("-vf")
+        .arg(&filter)
+        .arg("-frames:v")
+        .arg("1")
+        .arg("-f")
+        .arg("rawvideo")
+        .arg("-pix_fmt")
+        .arg("rgb24")
+        .arg("-")
+        .output();
+    let _ = fs::remove_file(&path);
+    let output = output.map_err(|e| format!("could not run FFmpeg ({})", e))?;
+    let need = PREVIEW_COLS * PREVIEW_ROWS * 3;
+    if !output.status.success() || output.stdout.len() < need {
+        let note = String::from_utf8_lossy(&output.stderr);
+        let line = note
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("FFmpeg could not read the thumbnail")
+            .trim()
+            .to_string();
+        return Err(format!("could not decode the thumbnail ({})", line));
+    }
+    let pixels: Vec<[u8; 3]> = output.stdout[..need].as_chunks::<3>().0.to_vec();
+    Ok(PreviewImage {
+        cols: PREVIEW_COLS,
+        rows: PREVIEW_ROWS,
+        pixels,
+    })
+}
+
+/// Draws the preview panel: the thumbnail as colour blocks, then the title
+/// and uploader of the highlighted video.
+fn render_video_preview(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    video: Option<&VideoItem>,
+    state: &PreviewState,
+) {
+    let block = panel(" Preview ".to_string());
+    let inner = block.inner(area);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    match state {
+        PreviewState::Ready(image) => {
+            let width = inner.width as usize;
+            let cols = image.cols.min(width).max(1);
+            let step = if width >= image.cols {
+                1
+            } else {
+                image.cols.div_ceil(width)
+            };
+            let cell_rows = image.rows.div_ceil(2);
+            for row in 0..cell_rows {
+                let mut spans: Vec<Span<'static>> = Vec::new();
+                for col in 0..cols {
+                    let x = col * step;
+                    let top = image.pixel(x, row * 2);
+                    let bottom = image.pixel(x, row * 2 + 1);
+                    spans.push(Span::styled(
+                        "▀",
+                        Style::default()
+                            .fg(Color::Rgb(top[0], top[1], top[2]))
+                            .bg(Color::Rgb(bottom[0], bottom[1], bottom[2])),
+                    ));
+                }
+                lines.push(Line::from(spans));
+            }
+        }
+        PreviewState::Loading => {
+            lines.push(Line::from(Span::styled(
+                " loading thumbnail…",
+                Style::default().fg(muted()),
+            )));
+            lines.push(Line::from(""));
+        }
+        PreviewState::Failed(reason) => {
+            lines.push(Line::from(Span::styled(
+                format!(" no preview · {}", reason),
+                Style::default().fg(muted()),
+            )));
+            lines.push(Line::from(""));
+        }
+    }
+    if let Some(video) = video {
+        lines.push(Line::from(Span::styled(
+            video.title.clone(),
+            Style::default()
+                .fg(text_colour())
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(vec![
+            Span::styled(video.uploader.clone(), Style::default().fg(muted())),
+            Span::styled(format!("  {}", video.duration), Style::default().fg(accent_soft())),
+        ]));
+    }
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(block);
+    f.render_widget(paragraph, area);
+}
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -2822,13 +3151,16 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
             f.render_widget(info, parts[1]);
         }
         AppState::SelectVideos => {
+            ensure_preview(app);
             let mut rows: Vec<Line<'static>> = Vec::new();
             let mut total = 0usize;
             let mut selected_count = 0usize;
+            let mut selected_video: Option<VideoItem> = None;
 
             if let Ok(videos) = app.fetched_videos.lock() {
                 total = videos.len();
                 selected_count = videos.iter().filter(|v| v.selected).count();
+                selected_video = videos.get(app.video_selected_index).cloned();
                 rows = videos
                     .iter()
                     .map(|video| {
@@ -2856,15 +3188,51 @@ fn ui_frame(f: &mut ratatui::Frame, app: &mut App) {
             } else {
                 Some(app.video_selected_index)
             };
-            render_rows(
-                f,
-                body,
-                format!(" Videos · {} of {} selected ", selected_count, total),
-                Some(format!("{} items", total)),
-                rows,
-                selected,
-                &mut ui_hits,
-            );
+            let title = format!(" Videos · {} of {} selected ", selected_count, total);
+            let right = Some(format!("{} items", total));
+            let preview_state = app
+                .preview
+                .lock()
+                .map(|slot| slot.state.clone())
+                .unwrap_or_else(|e| e.into_inner().state.clone());
+
+            if body.width >= MIN_SPLIT_WIDTH {
+                let parts = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([
+                        Constraint::Min(20),
+                        Constraint::Length(PREVIEW_PANEL_WIDTH),
+                    ])
+                    .split(body);
+                render_rows(
+                    f,
+                    parts[0],
+                    title,
+                    right,
+                    rows,
+                    selected,
+                    &mut ui_hits,
+                );
+                render_video_preview(f, parts[1], selected_video.as_ref(), &preview_state);
+            } else {
+                let parts = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Min(4),
+                        Constraint::Length(PREVIEW_PANEL_HEIGHT),
+                    ])
+                    .split(body);
+                render_rows(
+                    f,
+                    parts[0],
+                    title,
+                    right,
+                    rows,
+                    selected,
+                    &mut ui_hits,
+                );
+                render_video_preview(f, parts[1], selected_video.as_ref(), &preview_state);
+            }
         }
         AppState::SelectFolderStructure => render_options(
             f,
