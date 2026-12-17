@@ -31,6 +31,8 @@ export component MainWindow inherits Window {
     callback retry();
     callback select(int);
     callback folder-changed();
+    callback view-cycle(); // New: view mode cycle
+    callback open-prefs(); // New: open preferences
 
     VerticalLayout {
         padding: 16px;
@@ -61,7 +63,7 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
             }
             ComboBox {
-                model: ["Best available", "1080p", "720p", "480p", "Audio only (MP3)"];
+                model: ["Best available", "1080p", "720p", "480p", "Audio only (MP3)", "Custom..."];
                 current-index <=> root.quality-index;
             }
         }
@@ -81,6 +83,11 @@ export component MainWindow inherits Window {
             Button {
                 text: "Retry";
                 clicked => { root.retry(); }
+            }
+            Button {
+                text: "History";
+                enabled: true;
+                clicked => { root.open-prefs(); } // Quick access to history/prefs
             }
         }
 
