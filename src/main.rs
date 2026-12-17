@@ -1755,7 +1755,7 @@ fn start_fetch_metadata_thread(app: &mut App) {
         let mut targets = Vec::new();
 
         if !input.starts_with("http://") && !input.starts_with("https://") {
-            targets.push(format!("ytsearch15:{}", input));
+            targets.push(format!("ytsearch50:{}", input));
         } else {
             for part in input.split(',') {
                 let trimmed = part.trim();
